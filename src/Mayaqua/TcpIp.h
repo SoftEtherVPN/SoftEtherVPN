@@ -281,7 +281,7 @@ struct IPV6_HEADER_PACKET_INFO
 	UCHAR Protocol;								// Payload protocol
 	bool IsFragment;							// Whether it's a fragmented packet
 	UINT TotalHeaderSize;						// Total header size
-};
+} GCC_PACKED;
 
 // IPv6 header
 struct IPV6_HEADER
@@ -496,7 +496,7 @@ struct ICMPV6_HEADER_INFO
 	} Headers;
 
 	ICMPV6_OPTION_LIST OptionList;
-};
+} GCC_PACKED;
 
 // The Type value of ICMPv6
 #define ICMPV6_TYPE_ECHO_REQUEST				128		// ICMPv6 Echo request
