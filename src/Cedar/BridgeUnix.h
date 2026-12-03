@@ -24,6 +24,7 @@
 
 // Constants
 #define	UNIX_ETH_TMP_BUFFER_SIZE		(2000)
+#define	UNIX_ETH_LINUX_RECV_BUFFER_SIZE	(65536 + 64)	// Holds a whole GSO frame
 #define	SOLARIS_MAXDLBUF				(32768)
 #define BRIDGE_MAX_QUEUE_SIZE			(4096*1500)
 
@@ -62,6 +63,24 @@ struct ETH
 
 	VLAN *Tap;					// tap
 	bool Linux_IsAuxDataSupported;	// Is PACKET_AUXDATA supported
+	bool Linux_IsVnetHdrSupported;	// Is PACKET_VNET_HDR enabled
+	UCHAR *Linux_RecvBuffer;		// Receive buffer (large enough for a GSO frame)
+	int Linux_PendingPipeRead;		// Readable while GSO segments are pending
+	int Linux_PendingPipeWrite;
+	struct
+	{
+		bool Pending;				// A GSO frame is being split into segments
+		UINT FrameSize;				// Size of the GSO frame in Linux_RecvBuffer
+		UINT L3Offset;				// Offset of the IP header
+		UINT L4Offset;				// Offset of the TCP / UDP header
+		UINT HeaderSize;			// Size of all headers (Ethernet + IP + TCP / UDP)
+		bool IsIPv6;
+		UCHAR Protocol;				// IP_PROTO_TCP or IP_PROTO_UDP
+		UINT SegmentSize;			// gso_size
+		UINT NextOffset;			// Offset of the payload of the next segment
+		UINT SegmentIndex;
+		USHORT VlanTci;				// VLAN tag to insert (0: none)
+	} Linux_Gso;
 
 	bool IsRawIpMode;			// RAW IP mode
 	SOCK *RawTcp, *RawUdp, *RawIcmp;	// RAW sockets
