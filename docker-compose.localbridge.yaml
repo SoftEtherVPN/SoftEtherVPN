@@ -1,3 +1,5 @@
+name: softether-localbridge
+
 services:
   softether:
     image: softethervpn/vpnserver:latest

@@ -125,10 +125,13 @@ listener does not start.
 
 Docker's port filtering is gone as well: every listener SoftEther enables
 binds to the host's addresses, so it is reachable wherever the host is
-reachable. If the host is exposed to untrusted networks, restrict inbound TCP
-443 and 992 at the host firewall, or mount an `adminip.txt` that allows only
-the management sources, before the first start. Open only the ports you
-intend to use; `ListenerList` (see below) shows which listeners are running.
+reachable. The server enables TCP listeners on ports 443, 992, 1194 and 5555
+by default, and listens for UDP on those ports as well. If the host is exposed
+to untrusted networks, restrict inbound TCP and UDP access to those ports at
+the host firewall before the first start, and open only the ports and
+protocols you intend to use. `adminip.txt` limits which sources may administer
+the server, but it does not make the listeners unreachable; use the firewall
+for that. `ListenerList` (see below) shows which TCP listeners are running.
 
 The same setup with docker-compose is in `docker-compose.localbridge.yaml`:
 
@@ -136,9 +139,10 @@ The same setup with docker-compose is in `docker-compose.localbridge.yaml`:
 docker compose -f docker-compose.localbridge.yaml up -d
 ```
 
-The compose file keeps its configuration in `softether_localbridge_data`,
-separate from the default compose deployment, so a bridge created for this
-setup is not picked up by the other one.
+The compose file declares the project name `softether-localbridge`, so it
+does not recreate the default `softether` service when both files are used
+from the same directory. It also keeps its configuration in
+`softether_localbridge_data`, separate from the default compose deployment.
 
 ### Set the server administrator password
 
@@ -204,8 +208,15 @@ VPN Server> BridgeDelete VPN /DEVICE:eth0
 VPN Server> BridgeList
 ```
 
-A saved bridge is resolved by interface name at startup, so on another host it
-can attach to a different adapter that has the same name.
+`BridgeList` reports the live state, not whether the deletion has been saved.
+A normal server shutdown saves the configuration, but an interrupted shutdown
+may leave the old attachment on disk. After deleting the bridge, restart the
+container cleanly on the same host and check `BridgeList` again; no bridge
+entry should remain. If the bridge reappears, or you cannot verify the saved
+configuration after an interruption, keep that data directory out of service
+until it has been checked. Do not reuse it on another host: a saved bridge is
+resolved by interface name at startup and could attach to a different adapter
+with the same name.
 
 ### Notes
 
