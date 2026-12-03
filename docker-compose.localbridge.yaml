@@ -1,0 +1,19 @@
+name: softether-localbridge
+
+services:
+  softether:
+    image: softethervpn/vpnserver:latest
+    # Host networking lets the server see the physical adapter for a local
+    # bridge, and bypasses Docker's port publishing. Apply a persistent
+    # default-deny host firewall before startup; see ContainerREADME.md.
+    network_mode: host
+    cap_add:
+      - NET_ADMIN
+    # Manual startup avoids reviving the service before firewall checks.
+    restart: "no"
+    volumes:
+      - "/etc/localtime:/etc/localtime:ro"
+      - "/etc/timezone:/etc/timezone:ro"
+      - "./softether_localbridge_data:/var/lib/softether"
+      - "./softether_localbridge_log:/var/log/softether"
+      # - "./adminip.txt:/var/lib/softether/adminip.txt:ro"
