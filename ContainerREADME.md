@@ -121,14 +121,54 @@ docker run -d --name softether-vpn-server \
 `--cap-add NET_ADMIN` is required to put the adapter into promiscuous mode.
 With `--network host`, `-p` is ignored: the server binds to the host's ports
 directly. If a port is already in use on the host (443 is a common one), that
-listener does not start. `vpncmd localhost:992 /SERVER /CMD ListenerList`
-shows the status of each listener.
+listener does not start.
+
+Docker's port filtering is gone as well: every listener SoftEther enables
+binds to the host's addresses, so it is reachable wherever the host is
+reachable. If the host is exposed to untrusted networks, restrict inbound TCP
+443 and 992 at the host firewall, or mount an `adminip.txt` that allows only
+the management sources, before the first start. Open only the ports you
+intend to use; `ListenerList` (see below) shows which listeners are running.
 
 The same setup with docker-compose is in `docker-compose.localbridge.yaml`:
 
 ```bash
 docker compose -f docker-compose.localbridge.yaml up -d
 ```
+
+The compose file keeps its configuration in `softether_localbridge_data`,
+separate from the default compose deployment, so a bridge created for this
+setup is not picked up by the other one.
+
+### Set the server administrator password
+
+A new container starts with an empty server administrator password. Set one
+before you create the bridge. `HubCreate /PASSWORD` only sets the Virtual Hub
+administrator password; it does not protect server administration. If the
+server administrator password is still empty, a remote caller that can reach
+an enabled listener can administer the server, including the bridge to the
+physical LAN.
+
+Open a server administration console. Use the command for the way you started
+the container:
+
+```bash
+# docker run
+docker exec -it softether-vpn-server vpncmd localhost:992 /SERVER
+
+# docker compose
+docker compose -f docker-compose.localbridge.yaml exec softether vpncmd localhost:992 /SERVER
+```
+
+Then set the password. `ServerPasswordSet` prompts for it, so it does not end
+up in the shell history:
+
+```
+VPN Server> ServerPasswordSet
+```
+
+Keep the listeners restricted as described above while the password is empty,
+and open them to the intended networks only after it is set.
 
 ### Create the bridge
 
@@ -138,10 +178,9 @@ Find the name of the wired adapter on the host:
 ip -br link
 ```
 
-Then create a Virtual Hub and bridge it to that adapter:
+In the same console, create a Virtual Hub and bridge it to that adapter:
 
 ```
-docker exec -it softether-vpn-server vpncmd localhost:992 /SERVER
 VPN Server> HubCreate VPN /PASSWORD:<hub-admin-password>
 VPN Server> BridgeCreate VPN /DEVICE:eth0 /TAP:no
 VPN Server> BridgeList
@@ -152,6 +191,21 @@ name (`enp3s0`, `eno1`, `enx...`, ...). Do not use `docker0`, `lo` or a
 `veth*` interface. `/TAP:no` makes SoftEther use the adapter directly instead
 of creating a TAP device; port 992 is enabled by default and is convenient
 when a web server already uses 443.
+
+### Remove the bridge
+
+The bridge is saved in the server configuration, and the restart policy brings
+it back when the container restarts. Stopping the container does not remove
+it. Before switching the container back to bridge networking or reusing the
+configuration on another host, delete the bridge and confirm that it is gone:
+
+```
+VPN Server> BridgeDelete VPN /DEVICE:eth0
+VPN Server> BridgeList
+```
+
+A saved bridge is resolved by interface name at startup, so on another host it
+can attach to a different adapter that has the same name.
 
 ### Notes
 

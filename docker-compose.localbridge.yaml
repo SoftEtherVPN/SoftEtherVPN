@@ -1,6 +1,10 @@
 services:
   softether:
     image: softethervpn/vpnserver:latest
+    # Host networking lets the server see the physical adapter for a local
+    # bridge. It also bypasses Docker's port publishing: every enabled
+    # listener binds to the host's addresses, so restrict them at the host
+    # firewall until the server administrator password is set.
     network_mode: host
     cap_add:
       - NET_ADMIN
@@ -8,6 +12,6 @@ services:
     volumes:
       - "/etc/localtime:/etc/localtime:ro"
       - "/etc/timezone:/etc/timezone:ro"
-      - "./softether_data:/var/lib/softether"
-      - "./softether_log:/var/log/softether"
+      - "./softether_localbridge_data:/var/lib/softether"
+      - "./softether_localbridge_log:/var/log/softether"
       # - "./adminip.txt:/var/lib/softether/adminip.txt:ro"
