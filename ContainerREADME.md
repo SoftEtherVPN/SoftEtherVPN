@@ -141,16 +141,16 @@ connection to `localhost:992`.
 
 Before starting or restarting the server, ensure a persistent host-firewall
 policy denies inbound traffic by default, for both TCP and UDP. Load it before
-the container starts, including at host boot. Preserve host management and
-unrelated services with explicit rules that do not expose SoftEther's
-listeners. Keep those listeners blocked through the password setup and
-verification below. SoftEther loads listener settings from its saved
-configuration. An existing data directory can contain additional ports
-beyond the defaults. A fresh server listens on TCP 443, 992, 1194 and 5555,
+Docker starts, including at host boot. Allow loopback traffic in both
+directions on `lo` (`127.0.0.1` and `::1`) so `vpncmd localhost:992` works;
+keep TCP 992 and all other SoftEther listeners blocked on external interfaces
+through the password setup and verification below. Preserve unrelated host
+services with explicit firewall rules. SoftEther loads listener settings from
+its saved configuration. An existing data directory can contain additional
+ports beyond the defaults. A fresh server listens on TCP 443, 992, 1194 and 5555,
 and uses UDP on those ports too. Do not treat that list as a complete firewall
-allowlist. `adminip.txt` limits
-which sources may administer the server, but it does not block network access
-to listeners.
+allowlist. `adminip.txt` limits which sources may administer the server, but it
+does not block network access to listeners.
 
 ### Start the container with host networking
 
@@ -182,6 +182,22 @@ default Compose project. The file also declares this project name as a
 fallback and stores configuration in `softether_localbridge_data`, separate
 from the default deployment. This separates Compose resources, but does not
 isolate host ports; do not run both deployments with overlapping listeners.
+The Compose service has `restart: "no"` so Docker will not automatically revive
+it after a daemon or host reboot. Confirm the firewall is active before
+starting it again. Any external auto-start unit must wait for the firewall and
+verify that its policy is loaded before starting this service. On systemd
+hosts, make the unit that starts Compose require and run after the host's
+firewall unit. For an nftables-managed host, for example, add this to that
+unit:
+
+```ini
+[Unit]
+Requires=nftables.service
+After=nftables.service
+```
+
+Use the actual firewall unit name on your host, and verify that its loaded
+rules deny remote access to SoftEther listeners before starting the container.
 
 ### Set the server administrator password
 
@@ -214,8 +230,10 @@ VPN Server> ServerPasswordSet
 ```
 
 The password change is live state until the server saves its configuration.
-Keep the host firewall in default-deny mode, cleanly restart the container, and
-reconnect using the same command to verify that the new password is accepted:
+Keep the host firewall in default-deny mode and cleanly restart the container.
+After the restart, repeat the TCP 992 ownership check from “Prepare the host”;
+do not reconnect if the PID no longer belongs to this container. Then use the
+same `vpncmd` command to verify that the new password is accepted:
 
 ```bash
 # docker run
@@ -259,15 +277,25 @@ this server as described above.
 
 ### Remove the bridge
 
-The bridge is saved in the server configuration, and the restart policy brings
-it back when the container restarts. Stopping the container does not remove
-it. A normal shutdown saves configuration, but an interrupted shutdown can
-leave the old bridge on disk. Before removing the bridge or restarting for
-verification, isolate the physical adapter used by the bridge (for example,
-disconnect it or administratively disable it). Keep it isolated so a stale
-saved bridge cannot forward traffic during the check. If that adapter is also
-your host's management connection, arrange console or out-of-band access
-before isolating it.
+The bridge is saved in the server configuration; stopping the container does
+not remove it. A normal shutdown saves configuration, but an interrupted
+shutdown can leave the old bridge on disk. The Compose example disables
+automatic restart, and the `docker run` command has no restart policy. For a
+Compose container created with an older restart policy, disable it before
+rollback:
+
+```bash
+docker update --restart=no "$(docker compose -p softether-localbridge \
+  -f docker-compose.localbridge.yaml ps -q softether)"
+```
+
+Also disable any external auto-start unit. Before removing the bridge or
+restarting for verification, physically disconnect the bridged adapter and
+keep it disconnected; an administratively disabled link may come back during
+host boot. If you cannot keep the physical path isolated, inspect the saved
+configuration offline instead of restarting the server with that adapter
+connected. If the adapter is also your host's management connection, arrange
+console or out-of-band access before disconnecting it.
 
 With the adapter isolated, delete the bridge:
 
@@ -277,14 +305,21 @@ VPN Server> BridgeList
 ```
 
 `BridgeList` reports live state, not whether the deletion has been saved.
-While the adapter remains isolated, cleanly restart the container and run
-`BridgeList` again. There must be no bridge entry. An entry marked
-`Not Operating` is still a saved bridge. If any entry reappears, or if shutdown
-was interrupted and the saved configuration cannot be verified, keep the
-adapter isolated and the data directory out of service until its saved
-configuration has been checked and corrected. Do not move unverified data to
-another host: a saved bridge is resolved by interface name at startup and
-could attach to a different adapter with the same name.
+While the adapter remains physically disconnected, cleanly restart the
+container. Repeat the TCP 992 ownership check from “Prepare the host” before
+running `BridgeList`; do not trust a result from another server. There must be
+no bridge entry. An entry marked `Not Operating` is still a saved bridge. If
+any entry reappears, or if shutdown was interrupted and the saved configuration
+cannot be verified, stop the container, keep the adapter disconnected, and
+keep the data directory out of service until its saved configuration has been
+checked and corrected. With the container stopped, inspect its saved server
+configuration at `/var/lib/softether/$vpn_server.config`: it is in the
+`softether-localbridge-data` Docker volume for `docker run`, or
+`./softether_localbridge_data/$vpn_server.config` for Compose. Do not bring the
+container or adapter back into service until that file confirms the bridge is
+removed. Do not move unverified data to another host: a saved bridge is
+resolved by interface name at startup and could attach to a different adapter
+with the same name.
 
 ### Notes
 

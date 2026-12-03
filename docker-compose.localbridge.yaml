@@ -5,13 +5,12 @@ services:
     image: softethervpn/vpnserver:latest
     # Host networking lets the server see the physical adapter for a local
     # bridge, and bypasses Docker's port publishing. Apply a persistent
-    # default-deny host firewall before startup and keep it until the server
-    # administrator password has been verified after a restart; see
-    # ContainerREADME.md for the bootstrap steps.
+    # default-deny host firewall before startup; see ContainerREADME.md.
     network_mode: host
     cap_add:
       - NET_ADMIN
-    restart: always
+    # Manual startup avoids reviving the service before firewall checks.
+    restart: "no"
     volumes:
       - "/etc/localtime:/etc/localtime:ro"
       - "/etc/timezone:/etc/timezone:ro"
