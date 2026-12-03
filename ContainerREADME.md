@@ -147,14 +147,25 @@ keep TCP 992 and all other SoftEther listeners blocked on external interfaces
 through the password setup and verification below. Preserve unrelated host
 services with explicit firewall rules. SoftEther loads listener settings from
 its saved configuration. An existing data directory can contain additional
-ports beyond the defaults. A fresh server listens on TCP 443, 992, 1194 and 5555,
-and uses UDP on those ports too. Do not treat that list as a complete firewall
-allowlist. `adminip.txt` limits which sources may administer the server, but it
-does not block network access to listeners.
+ports beyond the defaults. A fresh server listens on TCP 443, 992, 1194 and
+5555, and uses UDP on those ports too. Do not treat that list as a complete
+firewall allowlist. `adminip.txt` limits which sources may administer the
+server, but it does not block network access to listeners.
+
+The loopback exception is shared by all processes on the host, not just
+`vpncmd`. Perform bootstrap only on a trusted host with no untrusted local
+workloads; the host firewall does not isolate local processes from this admin
+listener.
+
+For manual start and restart commands, gate execution on the firewall service
+being active. The examples below use systemd with nftables; replace that check
+with the equivalent for your firewall manager, and verify that its loaded
+rules have the policy above.
 
 ### Start the container with host networking
 
 ```bash
+systemctl is-active --quiet nftables.service && \
 docker run -d --name softether-localbridge \
   --network host \
   --cap-add NET_ADMIN \
@@ -173,6 +184,7 @@ you have reviewed that server's saved settings.
 The same setup with docker-compose is in `docker-compose.localbridge.yaml`:
 
 ```bash
+systemctl is-active --quiet nftables.service && \
 docker compose -p softether-localbridge \
   -f docker-compose.localbridge.yaml up -d
 ```
@@ -232,15 +244,20 @@ VPN Server> ServerPasswordSet
 The password change is live state until the server saves its configuration.
 Keep the host firewall in default-deny mode and cleanly restart the container.
 After the restart, repeat the TCP 992 ownership check from “Prepare the host”;
-do not reconnect if the PID no longer belongs to this container. Then use the
-same `vpncmd` command to verify that the new password is accepted:
+do not reconnect if the PID no longer belongs to this container. Start a fresh
+`vpncmd` session. It must prompt for the server password; enter the new
+non-empty password. If the console opens without prompting, treat that as a
+failed password save and keep the firewall closed. `vpncmd` attempts an empty
+password before prompting, so a prompt is part of this check.
 
 ```bash
 # docker run
-docker restart --timeout 30 softether-localbridge
+systemctl is-active --quiet nftables.service && \
+  docker restart --timeout 30 softether-localbridge
 
 # docker compose
-docker compose -p softether-localbridge \
+systemctl is-active --quiet nftables.service && \
+  docker compose -p softether-localbridge \
   -f docker-compose.localbridge.yaml restart --timeout 30 softether
 ```
 
@@ -305,27 +322,41 @@ VPN Server> BridgeList
 ```
 
 `BridgeList` reports live state, not whether the deletion has been saved.
-While the adapter remains physically disconnected, cleanly restart the
-container. Repeat the TCP 992 ownership check from “Prepare the host” before
-running `BridgeList`; do not trust a result from another server. There must be
-no bridge entry. An entry marked `Not Operating` is still a saved bridge. If
-any entry reappears, or if shutdown was interrupted and the saved configuration
-cannot be verified, stop the container, keep the adapter disconnected, and
-keep the data directory out of service until its saved configuration has been
-checked and corrected. With the container stopped, inspect its saved server
-configuration at `/var/lib/softether/$vpn_server.config`: it is in the
-`softether-localbridge-data` Docker volume for `docker run`, or
-`./softether_localbridge_data/$vpn_server.config` for Compose. Do not bring the
-container or adapter back into service until that file confirms the bridge is
-removed. Do not move unverified data to another host: a saved bridge is
-resolved by interface name at startup and could attach to a different adapter
-with the same name.
+While the adapter remains physically disconnected and the firewall is active,
+use the guarded restart command above. Repeat the TCP 992 ownership check from
+“Prepare the host” before running `BridgeList`; do not trust a result from
+another server. There must be no bridge entry. An entry marked `Not Operating`
+is still a saved bridge. If any entry reappears, or if shutdown was interrupted
+and the saved configuration cannot be verified, stop the container, keep the
+adapter disconnected, and keep the data directory out of service until its
+saved state has been checked and corrected.
+
+With the container stopped, back up the data directory and inspect the main
+configuration and recovery files using a SoftEther-compatible configuration
+reader. For `docker run`, they are in the `softether-localbridge-data` volume
+under `/var/lib/softether/`: `vpn_server.config`, `vpn_server.config.new`, and
+`vpn_server.config.log`. For Compose, they are in
+`./softether_localbridge_data/` with the same filenames. `CfgReadW` uses
+`.new` if present; otherwise a valid `.log` can take precedence over the main
+file. Because `.new` may be consumed during startup, ensure every candidate
+that could be selected on this or a later startup is consistent and contains
+no bridge entry. Do not delete or rename recovery files blindly; if you cannot
+determine or resolve the selected configuration, keep the container stopped
+and the adapter disconnected.
+Do not move unverified data to another host: a saved bridge is resolved by
+interface name at startup and could attach to a different adapter with the
+same name.
 
 ### Notes
 
 * The adapter is put into promiscuous mode, so the Virtual Hub also sees the
   host's own Layer 2 traffic on that adapter. Use a dedicated adapter if that
   is not acceptable.
+* Host networking and `NET_ADMIN` give the server process network-administration
+  capability in the host network namespace; it is not scoped to the selected
+  adapter. The host firewall limits remote traffic, but does not contain a
+  compromised server process. Use this profile only on a trusted host with a
+  trusted image and operator.
 * A `macvlan` (or `ipvlan`) Docker network is not a substitute. The container
   interface only receives frames addressed to its own MAC address (and
   broadcast / multicast), so replies to the VPN clients' MAC addresses are
