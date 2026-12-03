@@ -4,9 +4,10 @@ services:
   softether:
     image: softethervpn/vpnserver:latest
     # Host networking lets the server see the physical adapter for a local
-    # bridge. It also bypasses Docker's port publishing: every enabled
-    # listener binds to the host's addresses, so restrict them at the host
-    # firewall until the server administrator password is set.
+    # bridge, and bypasses Docker's port publishing. Apply a persistent
+    # default-deny host firewall before startup and keep it until the server
+    # administrator password has been verified after a restart; see
+    # ContainerREADME.md for the bootstrap steps.
     network_mode: host
     cap_add:
       - NET_ADMIN
