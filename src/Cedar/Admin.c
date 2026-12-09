@@ -1512,6 +1512,8 @@ PACK *AdminDispatch(RPC *rpc, char *name, PACK *p)
 	DECLARE_RPC_EX("GetServerCipherList", RPC_STR, StGetServerCipherList, InRpcStr, OutRpcStr, FreeRpcStr)
 	DECLARE_RPC_EX("GetServerCipher", RPC_STR, StGetServerCipher, InRpcStr, OutRpcStr, FreeRpcStr)
 	DECLARE_RPC_EX("SetServerCipher", RPC_STR, StSetServerCipher, InRpcStr, OutRpcStr, FreeRpcStr)
+	DECLARE_RPC("GetSslAcceptSettings", SSL_ACCEPT_SETTINGS, StGetSslAcceptSettings, InRpcSslAcceptSettings, OutRpcSslAcceptSettings)
+	DECLARE_RPC("SetSslAcceptSettings", SSL_ACCEPT_SETTINGS, StSetSslAcceptSettings, InRpcSslAcceptSettings, OutRpcSslAcceptSettings)
 	DECLARE_RPC_EX("AddWgk", RPC_WGK, StAddWgk, InRpcWgk, OutRpcWgk, FreeRpcWgk)
 	DECLARE_RPC_EX("DeleteWgk", RPC_WGK, StDeleteWgk, InRpcWgk, OutRpcWgk, FreeRpcWgk)
 	DECLARE_RPC_EX("EnumWgk", RPC_WGK, StEnumWgk, InRpcWgk, OutRpcWgk, FreeRpcWgk)
@@ -1699,6 +1701,8 @@ DECLARE_SC_EX("GetServerCert", RPC_KEY_PAIR, ScGetServerCert, InRpcKeyPair, OutR
 DECLARE_SC_EX("GetServerCipherList", RPC_STR, ScGetServerCipherList, InRpcStr, OutRpcStr, FreeRpcStr)
 DECLARE_SC_EX("GetServerCipher", RPC_STR, ScGetServerCipher, InRpcStr, OutRpcStr, FreeRpcStr)
 DECLARE_SC_EX("SetServerCipher", RPC_STR, ScSetServerCipher, InRpcStr, OutRpcStr, FreeRpcStr)
+DECLARE_SC("GetSslAcceptSettings", SSL_ACCEPT_SETTINGS, ScGetSslAcceptSettings, InRpcSslAcceptSettings, OutRpcSslAcceptSettings)
+DECLARE_SC("SetSslAcceptSettings", SSL_ACCEPT_SETTINGS, ScSetSslAcceptSettings, InRpcSslAcceptSettings, OutRpcSslAcceptSettings)
 DECLARE_SC_EX("AddWgk", RPC_WGK, ScAddWgk, InRpcWgk, OutRpcWgk, FreeRpcWgk)
 DECLARE_SC_EX("DeleteWgk", RPC_WGK, ScDeleteWgk, InRpcWgk, OutRpcWgk, FreeRpcWgk)
 DECLARE_SC_EX("EnumWgk", RPC_WGK, ScEnumWgk, InRpcWgk, OutRpcWgk, FreeRpcWgk)
@@ -9354,6 +9358,59 @@ UINT StGetServerCipher(ADMIN *a, RPC_STR *t)
 	return ERR_NO_ERROR;
 }
 
+// Get the SSL/TLS accept settings of the server
+UINT StGetSslAcceptSettings(ADMIN *a, SSL_ACCEPT_SETTINGS *t)
+{
+	SERVER *s = a->Server;
+	CEDAR *c = s->Cedar;
+
+	Zero(t, sizeof(SSL_ACCEPT_SETTINGS));
+
+	Lock(c->lock);
+	{
+		Copy(t, &c->SslAcceptSettings, sizeof(SSL_ACCEPT_SETTINGS));
+	}
+	Unlock(c->lock);
+
+	return ERR_NO_ERROR;
+}
+
+// Set the SSL/TLS accept settings of the server (applied to new connections)
+UINT StSetSslAcceptSettings(ADMIN *a, SSL_ACCEPT_SETTINGS *t)
+{
+	SERVER *s = a->Server;
+	CEDAR *c = s->Cedar;
+
+	SERVER_ADMIN_ONLY;
+
+	// At least one TLS version must remain enabled, otherwise no client
+	// (including the administration tools) could connect anymore
+	if (t->Tls_Disable1_0 && t->Tls_Disable1_1 && t->Tls_Disable1_2 && t->Tls_Disable1_3)
+	{
+		return ERR_INVALID_PARAMETER;
+	}
+
+	// OpenSSL security levels are 0 to 5
+	if (t->Override_Security_Level && t->Override_Security_Level_Value > 5)
+	{
+		return ERR_INVALID_PARAMETER;
+	}
+
+	Lock(c->lock);
+	{
+		Copy(&c->SslAcceptSettings, t, sizeof(SSL_ACCEPT_SETTINGS));
+	}
+	Unlock(c->lock);
+
+	ALog(a, NULL, "LA_SET_SSL_ACCEPT_SETTINGS",
+		t->Tls_Disable1_0, t->Tls_Disable1_1, t->Tls_Disable1_2, t->Tls_Disable1_3,
+		t->Override_Security_Level, t->Override_Security_Level_Value);
+
+	IncrementServerConfigRevision(s);
+
+	return ERR_NO_ERROR;
+}
+
 // Get list of available ciphers for SSL
 UINT StGetServerCipherList(ADMIN *a, RPC_STR *t)
 {
@@ -15027,6 +15084,39 @@ void AdjoinRpcEnumSession(RPC_ENUM_SESSION *dest, RPC_ENUM_SESSION *src)
 }
 
 // RPC_KEEP
+// SSL_ACCEPT_SETTINGS
+void InRpcSslAcceptSettings(SSL_ACCEPT_SETTINGS *t, PACK *p)
+{
+	// Validate arguments
+	if (t == NULL || p == NULL)
+	{
+		return;
+	}
+
+	Zero(t, sizeof(SSL_ACCEPT_SETTINGS));
+	t->Tls_Disable1_0 = PackGetBool(p, "Tls_Disable1_0");
+	t->Tls_Disable1_1 = PackGetBool(p, "Tls_Disable1_1");
+	t->Tls_Disable1_2 = PackGetBool(p, "Tls_Disable1_2");
+	t->Tls_Disable1_3 = PackGetBool(p, "Tls_Disable1_3");
+	t->Override_Security_Level = PackGetBool(p, "Override_Security_Level");
+	t->Override_Security_Level_Value = PackGetInt(p, "Override_Security_Level_Value");
+}
+void OutRpcSslAcceptSettings(PACK *p, SSL_ACCEPT_SETTINGS *t)
+{
+	// Validate arguments
+	if (t == NULL || p == NULL)
+	{
+		return;
+	}
+
+	PackAddBool(p, "Tls_Disable1_0", t->Tls_Disable1_0);
+	PackAddBool(p, "Tls_Disable1_1", t->Tls_Disable1_1);
+	PackAddBool(p, "Tls_Disable1_2", t->Tls_Disable1_2);
+	PackAddBool(p, "Tls_Disable1_3", t->Tls_Disable1_3);
+	PackAddBool(p, "Override_Security_Level", t->Override_Security_Level);
+	PackAddInt(p, "Override_Security_Level_Value", t->Override_Security_Level_Value);
+}
+
 void InRpcKeep(RPC_KEEP *t, PACK *p)
 {
 	// Validate arguments

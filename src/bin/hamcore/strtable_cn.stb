@@ -672,6 +672,7 @@ CT_b_support_special_listener	支持 VPN over ICMP 和 VPN over DNS
 CT_b_support_redirect_url_acl	支持访问列表 HTTP URL 改道
 CT_b_is_in_vm				虚拟机上运行
 CT_b_support_azure			支持 VPN Azure
+CT_b_support_ssl_accept_settings	SSL/TLS Accept Settings can be Changed Online
 CT_b_support_aes_ni		支持 CPU AES 加密加速功能 (AES-NI)
 CT_b_using_selow_driver		支持 SoftEther Lightweight Kernel-mode Ethernet Driver
 CT_b_support_vgs			支持 VPN Gate 服务的服务器功能
@@ -2038,6 +2039,7 @@ LA_SET_FARM_SETTING			群集设置变更完成。
 LA_SET_SERVER_CERT			服务端证书设定完成。
 LA_REGENERATE_SERVER_CERT	服务器证书再次生成。新 CN："%S"
 LA_SET_SERVER_CIPHER		服务端的新加密算法名设定完成。新加密算法为 "%S"。
+LA_SET_SSL_ACCEPT_SETTINGS	The SSL/TLS accept settings of the server have been set: Tls_Disable1_0 = %u, Tls_Disable1_1 = %u, Tls_Disable1_2 = %u, Tls_Disable1_3 = %u, Override_Security_Level = %u, Override_Security_Level_Value = %u.
 LA_ADD_WGK					Added %u WireGuard key(s).
 LA_DELETE_WGK				Deleted %u WireGuard key(s).
 LA_CREATE_HUB				已创建新虚拟 HUB "%S"。

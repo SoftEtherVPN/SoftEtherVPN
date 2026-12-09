@@ -1644,6 +1644,9 @@ void GetServerCapsMain(SERVER *s, CAPSLIST *t)
 	// VPN4
 	AddCapsBool(t, "b_vpn4", true);
 
+	// SSL/TLS accept settings RPC (GetSslAcceptSettings / SetSslAcceptSettings)
+	AddCapsBool(t, "b_support_ssl_accept_settings", true);
+
 
 	UpdateGlobalServerFlags(s, t);
 }

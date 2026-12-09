@@ -3043,11 +3043,12 @@ void ConnectionAccept(CONNECTION *c)
 		x = CloneX(c->Cedar->ServerX);
 		k = CloneK(c->Cedar->ServerK);
 		chain = CloneXList(c->Cedar->ServerChain);
+
+		Copy(&s->SslAcceptSettings, &c->Cedar->SslAcceptSettings, sizeof(SSL_ACCEPT_SETTINGS));
 	}
 	Unlock(c->Cedar->lock);
 
 	// Start the SSL communication
-	Copy(&s->SslAcceptSettings, &c->Cedar->SslAcceptSettings, sizeof(SSL_ACCEPT_SETTINGS));
 	UINT ssl_err = 0;
 	if (StartSSLEx3(s, x, k, chain, 0, NULL, NULL, &ssl_err) == false)
 	{
