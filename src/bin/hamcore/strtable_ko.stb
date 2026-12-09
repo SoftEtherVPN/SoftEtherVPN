@@ -671,6 +671,7 @@ CT_b_support_special_listener VPN over ICMP 및 VPN over DNS 연결 접수
 CT_b_support_redirect_url_acl 액세스 목록에서 HTTP의 URL 리디렉션 기능을 지원
 CT_b_is_in_vm VM(가상 머신)에서 실행중인
 CT_b_support_azure VPN Azure 기능을 사용할 수
+CT_b_support_ssl_accept_settings	SSL/TLS Accept Settings can be Changed Online
 CT_b_support_aes_ni CPU AES Acceleration (AES-NI)가 동작 중
 CT_b_using_selow_driver SoftEther 경량 커널 모드 Ethernet 드라이버를 사용 중
 CT_b_support_vgs VPN Gate 서비스 서버 기능을 사용할 수
@@ -2004,6 +2005,7 @@ LA_SET_FARM_SETTING 클러스터링 설정을 변경했습니다.
 LA_SET_SERVER_CERT 서버 인증서를 설정했습니다.
 LA_REGENERATE_SERVER_CERT 서버 인증서를 다시 생성했습니다. 새로운 CN:"%S"
 LA_SET_SERVER_CIPHER 서버의 새로운 암호화 알고리즘 명을 설정했습니다. 새로운 암호화 알고리즘 명은 "%S"입니다.
+LA_SET_SSL_ACCEPT_SETTINGS	The SSL/TLS accept settings of the server have been set: Tls_Disable1_0 = %u, Tls_Disable1_1 = %u, Tls_Disable1_2 = %u, Tls_Disable1_3 = %u, Override_Security_Level = %u, Override_Security_Level_Value = %u.
 LA_ADD_WGK Added %u WireGuard key(s).
 LA_DELETE_WGK Deleted %u WireGuard key(s).
 LA_CREATE_HUB 새로운 가상 HUB "%S"를 만들었습니다.

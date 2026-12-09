@@ -670,6 +670,7 @@ CT_b_support_special_listener	VPN melalui ICMP dan VPN melalui DNS Didukung
 CT_b_support_redirect_url_acl	Pengalihan URL HTTP dalam Daftar Akses Didukung
 CT_b_is_in_vm			Berjalan di Mesin Virtual (VM)
 CT_b_support_azure		VPN Azure Didukung
+CT_b_support_ssl_accept_settings	SSL/TLS Accept Settings can be Changed Online
 CT_b_support_aes_ni		Akselerasi CPU AES (AES-NI) Aktif
 CT_b_using_selow_driver	Driver Ethernet Kernel-mode SoftEther Ringan Aktif
 CT_b_support_vgs		Fungsi Server VPN Gate Service Didukung
@@ -2024,6 +2025,7 @@ LA_SET_FARM_SETTING		Pengaturan klasterisasi telah diubah.
 LA_SET_SERVER_CERT		Sertifikat server telah diatur.
 LA_REGENERATE_SERVER_CERT	Sertifikat server telah dihasilkan ulang. CN baru: "%S"
 LA_SET_SERVER_CIPHER	Nama algoritma enkripsi baru untuk server telah diatur. Nama algoritma enkripsi baru adalah "%S".
+LA_SET_SSL_ACCEPT_SETTINGS	The SSL/TLS accept settings of the server have been set: Tls_Disable1_0 = %u, Tls_Disable1_1 = %u, Tls_Disable1_2 = %u, Tls_Disable1_3 = %u, Override_Security_Level = %u, Override_Security_Level_Value = %u.
 LA_ADD_WGK				Menambahkan %u kunci WireGuard.
 LA_DELETE_WGK			Menghapus %u kunci WireGuard.
 LA_CREATE_HUB			Virtual Hub baru "%S" telah dibuat.

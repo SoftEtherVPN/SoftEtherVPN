@@ -670,6 +670,7 @@ CT_b_support_special_listener	ICMP üzerinden VPN ve DNS üzerinden VPN Destekle
 CT_b_support_redirect_url_acl	Erişim Listesinde HTTP URL Yeniden Yönlendirme Desteklenir
 CT_b_is_in_vm			VM (Sanal Makine) üzerinde çalışıyor
 CT_b_support_azure		VPN Azure Desteklenir
+CT_b_support_ssl_accept_settings	SSL/TLS Accept Settings can be Changed Online
 CT_b_support_aes_ni	CPU AES Hızlandırma (AES-NI) Etkin
 CT_b_using_selow_driver	SoftEther Hafif Çekirdek Modlu Ethernet Sürücüsü Etkin
 CT_b_support_vgs		VPN Gate Hizmet Sunucusu İşlevleri Desteklenir
@@ -2024,6 +2025,7 @@ LA_SET_FARM_SETTING		Kümeleme ayarı değiştirildi.
 LA_SET_SERVER_CERT		Sunucu sertifikaları ayarlandı.
 LA_REGENERATE_SERVER_CERT	Sunucu sertifikası yeniden oluşturuldu. Yeni CN: "%S"
 LA_SET_SERVER_CIPHER	Sunucu için yeni bir şifreleme algoritması adı belirlendi. Yeni şifreleme algoritması adı "%S".
+LA_SET_SSL_ACCEPT_SETTINGS	The SSL/TLS accept settings of the server have been set: Tls_Disable1_0 = %u, Tls_Disable1_1 = %u, Tls_Disable1_2 = %u, Tls_Disable1_3 = %u, Override_Security_Level = %u, Override_Security_Level_Value = %u.
 LA_ADD_WGK				%u WireGuard anahtar(lar)ı eklendi.
 LA_DELETE_WGK			%u WireGuard anahtar(lar)ı silindi.
 LA_CREATE_HUB			Yeni bir Sanal Merkez "%S" oluşturuldu.
