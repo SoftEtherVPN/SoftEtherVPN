@@ -104,14 +104,19 @@ bool OvsIsPacketForMe(const PROTO_MODE mode, const void *data, const UINT size)
 	}
 	else if (mode == PROTO_MODE_UDP)
 	{
+		// OpenVPN op-codes start at 1. WireGuard messages, which share the UDP
+		// ports, begin with their type (1 to 4) and so parse as op-code 0.
+		bool ret;
 		OPENVPN_PACKET *packet = OvsParsePacket(data, size);
 		if (packet == NULL)
 		{
 			return false;
 		}
 
+		ret = (packet->OpCode != 0);
+
 		OvsFreePacket(packet);
-		return true;
+		return ret;
 	}
 
 	return false;
