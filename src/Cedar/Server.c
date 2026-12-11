@@ -10899,11 +10899,14 @@ SERVER *SiNewServerEx(bool bridge, bool in_client_inner_server, bool relay_serve
 
 
 
+	s->SyslogLock = NewLock();
+
 	// Initialize the configuration
 	SiInitConfiguration(s);
 
-	s->Syslog = NewSysLog(NULL, 0, &s->Cedar->Server->ListenIP);
-	s->SyslogLock = NewLock();
+	// The syslog client is bound to ListenIP, so it is created after the configuration
+	// is loaded and takes the destination which has been read from there
+	s->Syslog = NewSysLog(s->SyslogSetting.Hostname, s->SyslogSetting.Port, &s->Cedar->Server->ListenIP);
 
 	SetFifoCurrentReallocMemSize(MEM_FIFO_REALLOC_MEM_SIZE);
 
