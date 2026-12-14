@@ -66,6 +66,24 @@ struct my_tpacket_auxdata
 #define MY_TP_STATUS_VLAN_VALID (1 << 4)
 #define MY_TP_STATUS_VLAN_TPID_VALID (1 << 6)
 #define	MY_PACKET_AUXDATA 8
+#define	MY_PACKET_VNET_HDR 15
+
+// struct virtio_net_hdr (PACKET_VNET_HDR), in host byte order
+struct my_virtio_net_hdr
+{
+	UCHAR flags;
+	UCHAR gso_type;
+	USHORT hdr_len;
+	USHORT gso_size;
+	USHORT csum_start;
+	USHORT csum_offset;
+};
+#define MY_VIRTIO_NET_HDR_F_NEEDS_CSUM 1
+#define MY_VIRTIO_NET_HDR_GSO_NONE 0
+#define MY_VIRTIO_NET_HDR_GSO_TCPV4 1
+#define MY_VIRTIO_NET_HDR_GSO_TCPV6 4
+#define MY_VIRTIO_NET_HDR_GSO_UDP_L4 5
+#define MY_VIRTIO_NET_HDR_GSO_ECN 0x80
 #endif	// UNIX_LINUX
 
 static LIST *eth_offload_list = NULL;
@@ -490,6 +508,7 @@ ETH *OpenEthLinux(char *name, bool local, bool tapmode, char *tapaddr)
 	int s;
 	int index;
 	bool aux_ok = false;
+	bool vnet_ok = false;
 	CANCEL *c;
 	// Validate arguments
 	if (name == NULL)
@@ -592,6 +611,24 @@ ETH *OpenEthLinux(char *name, bool local, bool tapmode, char *tapaddr)
 		}
 	}
 
+	if (true)
+	{
+		// Receive the offload state (virtio_net_hdr) with every frame. Without it, GSO frames
+		// (larger than the MTU) and frames without a TCP / UDP checksum (CHECKSUM_PARTIAL)
+		// coming from a veth / tap peer with offloads enabled cannot be forwarded correctly.
+		int val = 1;
+
+		if (setsockopt(s, SOL_PACKET, MY_PACKET_VNET_HDR, &val, sizeof(val)) < 0)
+		{
+			Debug("eth(%s): setsockopt: PACKET_VNET_HDR failed.\n", name);
+		}
+		else
+		{
+			Debug("eth(%s): setsockopt: PACKET_VNET_HDR ok.\n", name);
+			vnet_ok = true;
+		}
+	}
+
 	e = ZeroMalloc(sizeof(ETH));
 	e->Name = CopyStr(name);
 	e->Title = CopyStr(name);
@@ -599,15 +636,21 @@ ETH *OpenEthLinux(char *name, bool local, bool tapmode, char *tapaddr)
 	e->Socket = s;
 
 	e->Linux_IsAuxDataSupported = aux_ok;
+	e->Linux_IsVnetHdrSupported = vnet_ok;
+	e->Linux_RecvBuffer = Malloc(UNIX_ETH_LINUX_RECV_BUFFER_SIZE);
 
 	c = NewCancel();
-	UnixDeletePipe(c->pipe_read, c->pipe_write);
+
+	// Keep the pipe of the cancel object: it is readable while GSO segments are pending
+	e->Linux_PendingPipeRead = c->pipe_read;
+	e->Linux_PendingPipeWrite = c->pipe_write;
 	c->pipe_read = c->pipe_write = -1;
 
 	UnixSetSocketNonBlockingMode(s, true);
 
 	c->SpecialFlag = true;
 	c->pipe_read = s;
+	c->pipe_special_read2 = e->Linux_PendingPipeRead;
 
 	e->Cancel = c;
 
@@ -1523,6 +1566,14 @@ void CloseEth(ETH *e)
 	Free(e->Name);
 	Free(e->Title);
 
+#ifdef	UNIX_LINUX
+	if (e->Linux_RecvBuffer != NULL)
+	{
+		UnixDeletePipe(e->Linux_PendingPipeRead, e->Linux_PendingPipeWrite);
+		Free(e->Linux_RecvBuffer);
+	}
+#endif	// UNIX_LINUX
+
 	// Restore MTU value
 	EthSetMtu(e, 0);
 
@@ -1608,11 +1659,293 @@ UINT EthGetPacket(ETH *e, void **data)
 
 #ifdef	UNIX_LINUX
 
+// Add data to a ones' complement checksum (big-endian 16-bit words)
+static UINT64 EthLinuxCsumAdd(UINT64 sum, UCHAR *p, UINT len)
+{
+	while (len >= 2)
+	{
+		sum += ((UINT)p[0] << 8) | p[1];
+		p += 2;
+		len -= 2;
+	}
+	if (len != 0)
+	{
+		sum += (UINT)p[0] << 8;
+	}
+	return sum;
+}
+
+// Fold a ones' complement sum and return the checksum
+static USHORT EthLinuxCsumFold(UINT64 sum)
+{
+	while ((sum >> 16) != 0)
+	{
+		sum = (sum & 0xffff) + (sum >> 16);
+	}
+	return (USHORT)(~sum & 0xffff);
+}
+
+static void EthLinuxWrite16(UCHAR *p, USHORT v)
+{
+	p[0] = (UCHAR)(v >> 8);
+	p[1] = (UCHAR)(v & 0xff);
+}
+
+// Complete a checksum that the kernel left to the "hardware" (CHECKSUM_PARTIAL).
+// The field at start + offset already holds the pseudo-header sum, so summing
+// from start to the end of the frame gives the final value (same as skb_checksum_help()).
+static void EthLinuxCompleteChecksum(UCHAR *f, UINT size, UINT start, UINT offset)
+{
+	USHORT c;
+
+	if (start >= size || offset + 2 > size - start)
+	{
+		return;
+	}
+
+	c = EthLinuxCsumFold(EthLinuxCsumAdd(0, f + start, size - start));
+	if (c == 0)
+	{
+		c = 0xffff;
+	}
+
+	EthLinuxWrite16(f + start + offset, c);
+}
+
+// Allocate the output frame and insert the VLAN tag (if any) after the MAC addresses.
+// The caller writes the untagged frame to the returned pointer.
+static UCHAR *EthLinuxAllocFrame(UINT size, USHORT vlan_tci, UCHAR **out)
+{
+	UCHAR *buf = MallocFast(size + (vlan_tci != 0 ? 4 : 0));
+
+	*out = buf;
+
+	return buf + (vlan_tci != 0 ? 4 : 0);
+}
+
+static void EthLinuxInsertVlanTag(UCHAR *buf, USHORT vlan_tci)
+{
+	if (vlan_tci != 0)
+	{
+		// The untagged frame starts at buf + 4: move the MAC addresses in front of the tag
+		Move(buf, buf + 4, 12);
+		EthLinuxWrite16(buf + 12, MAC_PROTO_TAGVLAN);
+		EthLinuxWrite16(buf + 14, vlan_tci);
+	}
+}
+
+// Prepare to split a GSO frame (TSO / USO) in Linux_RecvBuffer into normal-sized frames
+static bool EthLinuxGsoStart(ETH *e, struct my_virtio_net_hdr *h, UINT size, USHORT vlan_tci)
+{
+	UCHAR *f = e->Linux_RecvBuffer;
+	UINT gso_type = h->gso_type & ~MY_VIRTIO_NET_HDR_GSO_ECN;
+	UINT l3 = 14, l4, hdr_size;
+	USHORT type;
+	bool is_ipv6;
+	UCHAR proto;
+
+	if (size < 14 || h->gso_size == 0)
+	{
+		return false;
+	}
+
+	type = (f[12] << 8) | f[13];
+	while ((type == MAC_PROTO_TAGVLAN || type == 0x88a8) && size >= l3 + 4)
+	{
+		type = (f[l3 + 2] << 8) | f[l3 + 3];
+		l3 += 4;
+	}
+
+	if (type == MAC_PROTO_IPV4 && (gso_type == MY_VIRTIO_NET_HDR_GSO_TCPV4 || gso_type == MY_VIRTIO_NET_HDR_GSO_UDP_L4))
+	{
+		UINT ihl;
+
+		if (size < l3 + 20 || (f[l3] >> 4) != 4)
+		{
+			return false;
+		}
+		ihl = (f[l3] & 0x0f) * 4;
+		if (ihl < 20)
+		{
+			return false;
+		}
+		is_ipv6 = false;
+		proto = f[l3 + 9];
+		l4 = l3 + ihl;
+	}
+	else if (type == MAC_PROTO_IPV6 && (gso_type == MY_VIRTIO_NET_HDR_GSO_TCPV6 || gso_type == MY_VIRTIO_NET_HDR_GSO_UDP_L4))
+	{
+		if (size < l3 + 40 || (f[l3] >> 4) != 6)
+		{
+			return false;
+		}
+		is_ipv6 = true;
+		proto = f[l3 + 6];
+		l4 = l3 + 40;
+	}
+	else
+	{
+		// UFO (VIRTIO_NET_HDR_GSO_UDP) and anything else is not supported
+		return false;
+	}
+
+	if (h->flags & MY_VIRTIO_NET_HDR_F_NEEDS_CSUM)
+	{
+		// csum_start points to the transport header (also behind IPv6 extension headers)
+		if (h->csum_start < l4 || h->csum_start >= size)
+		{
+			return false;
+		}
+		if (is_ipv6 && h->csum_start != l4)
+		{
+			proto = (gso_type == MY_VIRTIO_NET_HDR_GSO_UDP_L4 ? IP_PROTO_UDP : IP_PROTO_TCP);
+		}
+		l4 = h->csum_start;
+	}
+
+	if (gso_type == MY_VIRTIO_NET_HDR_GSO_UDP_L4)
+	{
+		if (proto != IP_PROTO_UDP)
+		{
+			return false;
+		}
+		hdr_size = l4 + 8;
+	}
+	else
+	{
+		UINT thl;
+
+		if (proto != IP_PROTO_TCP || size < l4 + 20)
+		{
+			return false;
+		}
+		thl = (f[l4 + 12] >> 4) * 4;
+		if (thl < 20)
+		{
+			return false;
+		}
+		hdr_size = l4 + thl;
+	}
+
+	if (size <= hdr_size)
+	{
+		return false;
+	}
+
+	e->Linux_Gso.FrameSize = size;
+	e->Linux_Gso.L3Offset = l3;
+	e->Linux_Gso.L4Offset = l4;
+	e->Linux_Gso.HeaderSize = hdr_size;
+	e->Linux_Gso.IsIPv6 = is_ipv6;
+	e->Linux_Gso.Protocol = proto;
+	e->Linux_Gso.SegmentSize = h->gso_size;
+	e->Linux_Gso.NextOffset = hdr_size;
+	e->Linux_Gso.SegmentIndex = 0;
+	e->Linux_Gso.VlanTci = vlan_tci;
+	e->Linux_Gso.Pending = true;
+
+	// Keep the cancel object signaled until all the segments have been read
+	UnixWritePipe(e->Linux_PendingPipeWrite);
+
+	return true;
+}
+
+// Build the next segment of the GSO frame (same result as the kernel's software GSO)
+static UINT EthLinuxGsoNext(ETH *e, void **data)
+{
+	UCHAR *f = e->Linux_RecvBuffer;
+	UINT l3 = e->Linux_Gso.L3Offset;
+	UINT l4 = e->Linux_Gso.L4Offset;
+	UINT hdr_size = e->Linux_Gso.HeaderSize;
+	UINT payload_offset = e->Linux_Gso.NextOffset;
+	UINT chunk = MIN(e->Linux_Gso.SegmentSize, e->Linux_Gso.FrameSize - payload_offset);
+	UINT size = hdr_size + chunk;
+	UINT l4_size = size - l4;
+	bool is_last = (payload_offset + chunk >= e->Linux_Gso.FrameSize);
+	UINT csum_field;
+	UINT64 sum;
+	USHORT c;
+	UCHAR *out, *p;
+
+	p = EthLinuxAllocFrame(size, e->Linux_Gso.VlanTci, &out);
+	Copy(p, f, hdr_size);
+	Copy(p + hdr_size, f + payload_offset, chunk);
+
+	if (e->Linux_Gso.IsIPv6 == false)
+	{
+		UINT ihl = (p[l3] & 0x0f) * 4;
+		USHORT id = ((f[l3 + 4] << 8) | f[l3 + 5]) + e->Linux_Gso.SegmentIndex;
+
+		EthLinuxWrite16(p + l3 + 2, size - l3);
+		EthLinuxWrite16(p + l3 + 4, id);
+		p[l3 + 10] = p[l3 + 11] = 0;
+		EthLinuxWrite16(p + l3 + 10, EthLinuxCsumFold(EthLinuxCsumAdd(0, p + l3, ihl)));
+		sum = EthLinuxCsumAdd(0, p + l3 + 12, 8);
+	}
+	else
+	{
+		EthLinuxWrite16(p + l3 + 4, size - l3 - 40);
+		sum = EthLinuxCsumAdd(0, p + l3 + 8, 32);
+	}
+
+	if (e->Linux_Gso.Protocol == IP_PROTO_TCP)
+	{
+		UINT seq = ((UINT)f[l4 + 4] << 24) | ((UINT)f[l4 + 5] << 16) | ((UINT)f[l4 + 6] << 8) | f[l4 + 7];
+
+		seq += payload_offset - hdr_size;
+		p[l4 + 4] = (UCHAR)(seq >> 24);
+		p[l4 + 5] = (UCHAR)(seq >> 16);
+		p[l4 + 6] = (UCHAR)(seq >> 8);
+		p[l4 + 7] = (UCHAR)seq;
+
+		if (is_last == false)
+		{
+			p[l4 + 13] &= ~(TCP_FIN | TCP_PSH);
+		}
+		if (e->Linux_Gso.SegmentIndex != 0)
+		{
+			p[l4 + 13] &= ~0x80;	// CWR only on the first segment
+		}
+		csum_field = l4 + 16;
+	}
+	else
+	{
+		EthLinuxWrite16(p + l4 + 4, l4_size);
+		csum_field = l4 + 6;
+	}
+
+	// Pseudo-header (addresses added above) + full checksum of the segment
+	sum += e->Linux_Gso.Protocol + l4_size;
+	p[csum_field] = p[csum_field + 1] = 0;
+	c = EthLinuxCsumFold(EthLinuxCsumAdd(sum, p + l4, l4_size));
+	if (c == 0 && e->Linux_Gso.Protocol == IP_PROTO_UDP)
+	{
+		c = 0xffff;
+	}
+	EthLinuxWrite16(p + csum_field, c);
+
+	EthLinuxInsertVlanTag(out, e->Linux_Gso.VlanTci);
+
+	e->Linux_Gso.NextOffset += chunk;
+	e->Linux_Gso.SegmentIndex++;
+
+	if (is_last)
+	{
+		UCHAR tmp[16];
+
+		e->Linux_Gso.Pending = false;
+		while (read(e->Linux_PendingPipeRead, tmp, sizeof(tmp)) > 0);
+	}
+
+	*data = out;
+	return size + (e->Linux_Gso.VlanTci != 0 ? 4 : 0);
+}
+
 UINT EthGetPacketLinux(ETH *e, void **data)
 {
 	int s, ret;
-	UCHAR tmp[UNIX_ETH_TMP_BUFFER_SIZE];
-	struct iovec msg_iov;
+	struct my_virtio_net_hdr vnet_hdr;
+	struct iovec msg_iov[2];
 	struct msghdr msg_header;
 	struct cmsghdr *cmsg;
 	union
@@ -1620,6 +1953,7 @@ UINT EthGetPacketLinux(ETH *e, void **data)
 		struct cmsghdr cmsg;
 		char buf[CMSG_SPACE(sizeof(struct my_tpacket_auxdata))];
 	} cmsg_buf;
+	UINT vnet_hdr_size = (e->Linux_IsVnetHdrSupported ? sizeof(vnet_hdr) : 0);
 
 	s = e->Socket;
 
@@ -1628,56 +1962,72 @@ UINT EthGetPacketLinux(ETH *e, void **data)
 		return INFINITE;
 	}
 
-	// Read
-	msg_iov.iov_base = tmp;
-	msg_iov.iov_len = sizeof(tmp);
+	if (e->Linux_Gso.Pending)
+	{
+		// Return the next segment of a GSO frame that has been received before
+		return EthLinuxGsoNext(e, data);
+	}
 
-	msg_header.msg_name = NULL;
-	msg_header.msg_namelen = 0;
-	msg_header.msg_iov = &msg_iov;
-	msg_header.msg_iovlen = 1;
-	if (e->Linux_IsAuxDataSupported)
+	while (true)
 	{
-		memset(&cmsg_buf, 0, sizeof(cmsg_buf));
-
-		msg_header.msg_control = &cmsg_buf;
-		msg_header.msg_controllen = sizeof(cmsg_buf);
-	}
-	else
-	{
-		msg_header.msg_control = NULL;
-		msg_header.msg_controllen = 0;
-	}
-	msg_header.msg_flags = 0;
-
-	ret = recvmsg(s, &msg_header, 0);
-	if (ret == 0 || (ret == -1 && errno == EAGAIN))
-	{
-		// No packet
-		*data = NULL;
-		return 0;
-	}
-	else if (ret == -1 || ret > sizeof(tmp))
-	{
-		// Error
-		*data = NULL;
-		e->Socket = INVALID_SOCKET;
-		return INFINITE;
-	}
-	else
-	{
-		bool flag = false;
 		USHORT api_vlan_id = 0;
-		USHORT api_vlan_tpid = 0;
+		USHORT vlan_tci = 0;
+		UINT size;
+		UCHAR *f = e->Linux_RecvBuffer;
+		UCHAR *out, *p;
+
+		// Read
+		msg_iov[0].iov_base = &vnet_hdr;
+		msg_iov[0].iov_len = sizeof(vnet_hdr);
+		msg_iov[1].iov_base = f;
+		msg_iov[1].iov_len = UNIX_ETH_LINUX_RECV_BUFFER_SIZE;
+
+		msg_header.msg_name = NULL;
+		msg_header.msg_namelen = 0;
+		msg_header.msg_iov = (e->Linux_IsVnetHdrSupported ? &msg_iov[0] : &msg_iov[1]);
+		msg_header.msg_iovlen = (e->Linux_IsVnetHdrSupported ? 2 : 1);
+		if (e->Linux_IsAuxDataSupported)
+		{
+			memset(&cmsg_buf, 0, sizeof(cmsg_buf));
+
+			msg_header.msg_control = &cmsg_buf;
+			msg_header.msg_controllen = sizeof(cmsg_buf);
+		}
+		else
+		{
+			msg_header.msg_control = NULL;
+			msg_header.msg_controllen = 0;
+		}
+		msg_header.msg_flags = 0;
+
+		ret = recvmsg(s, &msg_header, MSG_TRUNC);
+		if (ret == 0 || (ret == -1 && errno == EAGAIN))
+		{
+			// No packet
+			*data = NULL;
+			return 0;
+		}
+		else if (ret == -1)
+		{
+			// Error
+			*data = NULL;
+			e->Socket = INVALID_SOCKET;
+			return INFINITE;
+		}
+
+		if ((UINT)ret < vnet_hdr_size + 14 || (UINT)ret > vnet_hdr_size + UNIX_ETH_LINUX_RECV_BUFFER_SIZE)
+		{
+			// Too short or truncated: discard
+			continue;
+		}
+
+		size = (UINT)ret - vnet_hdr_size;
 
 		if (e->Linux_IsAuxDataSupported)
 		{
 			for (cmsg = CMSG_FIRSTHDR(&msg_header); cmsg; cmsg = CMSG_NXTHDR(&msg_header, cmsg))
 			{
 				struct my_tpacket_auxdata *aux;
-				UINT len;
-				USHORT vlan_tpid = 0x8100;
-				USHORT vlan_id = 0;
 
 				if (cmsg->cmsg_len < CMSG_LEN(sizeof(struct my_tpacket_auxdata)) ||
 				        cmsg->cmsg_level != SOL_PACKET ||
@@ -1688,57 +2038,49 @@ UINT EthGetPacketLinux(ETH *e, void **data)
 
 				aux = (struct my_tpacket_auxdata *)CMSG_DATA(cmsg);
 
-				if (aux != NULL)
+				if (aux != NULL && aux->tp_vlan_tci != 0)
 				{
-					if (aux->tp_vlan_tci != 0)
-					{
-						vlan_id = aux->tp_vlan_tci;
-					}
-				}
-
-				if (vlan_id != 0)
-				{
-					api_vlan_id = vlan_id;
-					api_vlan_tpid = vlan_tpid;
+					// VLAN ID has been received with PACKET_AUXDATA.
+					api_vlan_id = aux->tp_vlan_tci;
 					break;
 				}
 			}
 
-			if (api_vlan_id != 0 && api_vlan_tpid != 0)
+			if (api_vlan_id != 0 && ((f[12] << 8) | f[13]) != MAC_PROTO_TAGVLAN)
 			{
-				// VLAN ID has been received with PACKET_AUXDATA.
-				// Insert the tag.
-				USHORT vlan_id_ne = Endian16(api_vlan_id);
-				USHORT vlan_tpid_ne = Endian16(api_vlan_tpid);
-
-				if (ret >= 14)
-				{
-					if (*((USHORT *)(tmp + 12)) != vlan_tpid_ne)
-					{
-						*data = MallocFast(ret + 4);
-						Copy(*data, tmp, 12);
-						Copy(((UCHAR *)*data) + 12, &vlan_tpid_ne, 2);
-						Copy(((UCHAR *)*data) + 14, &vlan_id_ne, 2);
-						Copy(((UCHAR *)*data) + 16, tmp + 12, ret - 12);
-
-						flag = true;
-
-						ret += 4;
-					}
-				}
+				// Insert the tag
+				vlan_tci = api_vlan_id;
 			}
 		}
 
-		// Success to read a packet (No VLAN)
-		if (flag == false)
+		if (e->Linux_IsVnetHdrSupported)
 		{
-			*data = MallocFast(ret);
-			Copy(*data, tmp, ret);
-		}
-		return ret;
-	}
+			if (vnet_hdr.gso_type != MY_VIRTIO_NET_HDR_GSO_NONE)
+			{
+				// A GSO (TSO / USO) frame larger than the MTU: split it into normal frames.
+				// This happens on veth / tap devices whose peer has segmentation offload enabled.
+				if (EthLinuxGsoStart(e, &vnet_hdr, size, vlan_tci) == false)
+				{
+					continue;
+				}
 
-	return 0;
+				return EthLinuxGsoNext(e, data);
+			}
+
+			if (vnet_hdr.flags & MY_VIRTIO_NET_HDR_F_NEEDS_CSUM)
+			{
+				// The TCP / UDP checksum has not been calculated yet (CHECKSUM_PARTIAL)
+				EthLinuxCompleteChecksum(f, size, vnet_hdr.csum_start, vnet_hdr.csum_offset);
+			}
+		}
+
+		p = EthLinuxAllocFrame(size, vlan_tci, &out);
+		Copy(p, f, size);
+		EthLinuxInsertVlanTag(out, vlan_tci);
+
+		*data = out;
+		return size + (vlan_tci != 0 ? 4 : 0);
+	}
 }
 #endif	// UNIX_LINUX
 
@@ -1945,16 +2287,21 @@ void EthPutPacket(ETH *e, void *data, UINT size)
 	}
 #else	// UNIX_LINUX
 	{
-		struct iovec msg_iov;
+		struct my_virtio_net_hdr vnet_hdr;
+		struct iovec msg_iov[2];
 		struct msghdr msg_header;
 
-		msg_iov.iov_base = data;
-		msg_iov.iov_len = size;
+		// With PACKET_VNET_HDR every frame is preceded by a (here empty) virtio_net_hdr
+		Zero(&vnet_hdr, sizeof(vnet_hdr));
+		msg_iov[0].iov_base = &vnet_hdr;
+		msg_iov[0].iov_len = sizeof(vnet_hdr);
+		msg_iov[1].iov_base = data;
+		msg_iov[1].iov_len = size;
 
 		msg_header.msg_name = NULL;
 		msg_header.msg_namelen = 0;
-		msg_header.msg_iov = &msg_iov;
-		msg_header.msg_iovlen = 1;
+		msg_header.msg_iov = (e->Linux_IsVnetHdrSupported ? &msg_iov[0] : &msg_iov[1]);
+		msg_header.msg_iovlen = (e->Linux_IsVnetHdrSupported ? 2 : 1);
 		msg_header.msg_control = NULL;
 		msg_header.msg_controllen = 0;
 		msg_header.msg_flags = 0;
