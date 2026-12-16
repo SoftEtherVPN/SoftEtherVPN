@@ -2017,6 +2017,11 @@ SESSION *NewClientSessionEx(CEDAR *cedar, CLIENT_OPTION *option, CLIENT_AUTH *au
 			s->SslOption->VerifyPeer = true;
 #ifdef	OS_WIN32
 			s->SslOption->PromptOnVerifyFail = true;
+#else
+			if (auth->CheckCertProc != NULL && auth->CheckCertProc != CiCheckCertProc)
+			{
+				s->SslOption->PromptOnVerifyFail = true;
+			}
 #endif
 			s->SslOption->AddDefaultCA = account->AddDefaultCA;
 			s->SslOption->VerifyHostname = true;

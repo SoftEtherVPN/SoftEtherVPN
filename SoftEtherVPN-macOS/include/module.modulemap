@@ -1,0 +1,4 @@
+module SoftEtherCore {
+    header "se_macos.h"
+    export *
+}

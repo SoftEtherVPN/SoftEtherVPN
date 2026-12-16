@@ -150,3 +150,52 @@ target_link_libraries(test_vlan_macos PRIVATE
 )
 
 add_test(NAME test_vlan_macos COMMAND test_vlan_macos)
+
+add_library(se_macos STATIC
+  "${CMAKE_CURRENT_SOURCE_DIR}/cshim/se_macos.c"
+)
+
+target_compile_definitions(se_macos PRIVATE ${SE_MACOS_COMPILE_DEFS})
+
+target_include_directories(se_macos
+  PUBLIC
+    "${CMAKE_CURRENT_SOURCE_DIR}/include"
+  PRIVATE
+    "${SE_REPO_ROOT}/src"
+    "${SE_REPO_ROOT}/src/Cedar"
+    "${SE_REPO_ROOT}/src/Mayaqua"
+    "${SE_REPO_ROOT}/src/libhamcore/include"
+)
+
+if(TARGET unofficial-sodium::sodium)
+  set(_se_sodium_lib unofficial-sodium::sodium)
+else()
+  set(_se_sodium_lib ${SODIUM_LIBRARIES})
+  target_link_directories(se_macos PUBLIC ${SODIUM_LIBRARY_DIRS})
+endif()
+
+target_link_libraries(se_macos
+  PUBLIC
+    cedar
+    mayaqua
+    libhamcore
+    OpenSSL::SSL
+    OpenSSL::Crypto
+    ${_se_sodium_lib}
+    ZLIB::ZLIB
+    "-framework CoreFoundation"
+    "-framework SystemConfiguration"
+    "-framework Security"
+)
+
+add_executable(test_se_macos_loopback
+  "${CMAKE_CURRENT_SOURCE_DIR}/Tests/c_tests/test_se_macos_loopback.c"
+)
+
+target_compile_definitions(test_se_macos_loopback PRIVATE ${SE_MACOS_COMPILE_DEFS})
+
+target_link_libraries(test_se_macos_loopback PRIVATE
+  se_macos
+)
+
+add_test(NAME test_se_macos_loopback COMMAND test_se_macos_loopback)
