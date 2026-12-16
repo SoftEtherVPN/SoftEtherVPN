@@ -10,7 +10,7 @@ extern "C" {
 #endif
 
 #define SE_MAC_SHA1_SIZE 20U
-#define SE_MAC_MAX_RECV_SIZE (38U * 1024U * 1024U)
+#define SE_MAC_MAX_RECV_SIZE 39845888U
 #define SE_MAC_OPENVPN_POLL_MAX_REPLY 256U
 
 /* =========================================================================
@@ -41,9 +41,9 @@ typedef struct SeMacClientConfig {
 	char hub[256];
 	char username[256];
 	char password[256];
-	char client_cert_pem[16384];
-	char client_key_pem[16384];
-	char server_ca_pem[16384];
+	const char *client_cert_pem;
+	const char *client_key_pem;
+	const char *server_ca_pem;
 	bool verify_server_cert;
 	bool allow_insecure_self_signed;
 	uint8_t pinned_server_sha1[SE_MAC_SHA1_SIZE];

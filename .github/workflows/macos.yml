@@ -12,18 +12,20 @@ jobs:
     name: ${{ matrix.os }}
     runs-on: ${{ matrix.os }}
     steps:
-    - uses: actions/checkout@v1
+    - uses: actions/checkout@v4
       with:
-        submodules: true
+        submodules: recursive
     - name: Install dependencies
       run: |
-        brew install libsodium
-    - name: Compile 
+        brew install cmake ninja libsodium openssl@3 pkg-config
+    - name: Compile
       run: |
         ./configure
         make -C build
-    - name: Test 
+    - name: Test
       run: |
         otool -L build/vpnserver
         .ci/memory-leak-test.sh
-
+    - name: Build and test SoftEtherVPN-macOS
+      run: |
+        bash SoftEtherVPN-macOS/scripts/build_macos.sh

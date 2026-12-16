@@ -943,7 +943,7 @@ bool SeMacClientConnect(const SeMacClientConfig *config, char *err_buf, size_t e
 		return false;
 	}
 
-	if (config->server_ca_pem[0] != '\0')
+	if (config->server_ca_pem != NULL && config->server_ca_pem[0] != '\0')
 	{
 		LIST *ca_list = se_parse_pem_cert_list(config->server_ca_pem);
 		if (ca_list == NULL)
@@ -981,16 +981,23 @@ bool SeMacClientConnect(const SeMacClientConfig *config, char *err_buf, size_t e
 	StrCpy(auth.Username, sizeof(auth.Username), (char *)config->username);
 	auth.CheckCertProc = se_client_check_cert_proc;
 
-	if (config->client_cert_pem[0] != '\0' || config->client_key_pem[0] != '\0')
+	if ((config->client_cert_pem != NULL && config->client_cert_pem[0] != '\0') ||
+		(config->client_key_pem != NULL && config->client_key_pem[0] != '\0'))
 	{
 		BUF *xb = NewBuf();
 		BUF *kb = NewBuf();
-		WriteBuf(xb, (void *)config->client_cert_pem, (UINT)strnlen(config->client_cert_pem, sizeof(config->client_cert_pem)));
+		if (config->client_cert_pem != NULL)
+		{
+			WriteBuf(xb, (void *)config->client_cert_pem, (UINT)strnlen(config->client_cert_pem, 131072U));
+		}
 		SeekBuf(xb, 0, 0);
 		client_x = BufToX(xb, true);
 		FreeBuf(xb);
 
-		WriteBuf(kb, (void *)config->client_key_pem, (UINT)strnlen(config->client_key_pem, sizeof(config->client_key_pem)));
+		if (config->client_key_pem != NULL)
+		{
+			WriteBuf(kb, (void *)config->client_key_pem, (UINT)strnlen(config->client_key_pem, 131072U));
+		}
 		SeekBuf(kb, 0, 0);
 		client_k = BufToK(kb, true, true, NULL);
 		FreeBuf(kb);
