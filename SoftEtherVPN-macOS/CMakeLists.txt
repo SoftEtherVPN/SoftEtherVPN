@@ -199,3 +199,23 @@ target_link_libraries(test_se_macos_loopback PRIVATE
 )
 
 add_test(NAME test_se_macos_loopback COMMAND test_se_macos_loopback)
+
+add_library(se_macos_helper_lib STATIC
+  "${CMAKE_CURRENT_SOURCE_DIR}/helper/se_macos_helper.c"
+)
+
+target_compile_definitions(se_macos_helper_lib PRIVATE SE_HELPER_NO_MAIN)
+target_include_directories(se_macos_helper_lib PUBLIC "${CMAKE_CURRENT_SOURCE_DIR}/helper")
+
+add_executable(se-macos-helper
+  "${CMAKE_CURRENT_SOURCE_DIR}/helper/se_macos_helper.c"
+)
+
+target_include_directories(se-macos-helper PRIVATE "${CMAKE_CURRENT_SOURCE_DIR}/helper")
+
+add_executable(test_helper_validation
+  "${CMAKE_CURRENT_SOURCE_DIR}/Tests/c_tests/test_helper_validation.c"
+)
+
+target_link_libraries(test_helper_validation PRIVATE se_macos_helper_lib)
+add_test(NAME test_helper_validation COMMAND test_helper_validation)
