@@ -127,3 +127,26 @@ target_link_libraries(test_hooks PRIVATE
 )
 
 add_test(NAME test_hooks COMMAND test_hooks)
+
+add_executable(test_vlan_macos
+  "${CMAKE_CURRENT_SOURCE_DIR}/Tests/c_tests/test_vlan_macos.c"
+)
+
+target_compile_definitions(test_vlan_macos PRIVATE ${SE_MACOS_COMPILE_DEFS})
+
+target_include_directories(test_vlan_macos PRIVATE
+  "${SE_REPO_ROOT}/src"
+  "${SE_REPO_ROOT}/src/Cedar"
+  "${SE_REPO_ROOT}/src/Mayaqua"
+  "${SE_REPO_ROOT}/src/libhamcore/include"
+)
+
+target_link_libraries(test_vlan_macos PRIVATE
+  cedar
+  mayaqua
+  "-framework CoreFoundation"
+  "-framework SystemConfiguration"
+  "-framework Security"
+)
+
+add_test(NAME test_vlan_macos COMMAND test_vlan_macos)
