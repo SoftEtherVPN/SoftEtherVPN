@@ -81,6 +81,17 @@
 #define	DDNS_VPN_AZURE_CONNECT_ERROR_DDNS_RETRY_TIME_DIFF	DYN32(DDNS_VPN_AZURE_CONNECT_ERROR_DDNS_RETRY_TIME_DIFF, (120 * 1000))
 #define	DDNS_VPN_AZURE_CONNECT_ERROR_DDNS_RETRY_TIME_DIFF_MAX	DYN32(DDNS_VPN_AZURE_CONNECT_ERROR_DDNS_RETRY_TIME_DIFF_MAX, (10 * 60 * 1000))
 
+// Generic DDNS extension hooks
+typedef void (*DDNS_PACK_HOOK)(DDNS_CLIENT *c, bool ipv6, PACK *req, char *url, UINT url_buf_size, void *param);
+typedef void (*DDNS_RESP_HOOK)(DDNS_CLIENT *c, PACK *ret, void *param);
+
+typedef struct DDNS_EXTENSION_HOOKS
+{
+	DDNS_PACK_HOOK ReqHook;
+	DDNS_RESP_HOOK RespHook;
+	void *Param;
+} DDNS_EXTENSION_HOOKS;
+
 // DDNS Client
 struct DDNS_CLIENT
 {
@@ -108,6 +119,7 @@ struct DDNS_CLIENT
 
 	UINT64 NextRegisterTick_IPv4, NextRegisterTick_IPv6;		// Next register time
 	UINT64 NextGetMyIpTick_IPv4, NextGetMyIpTick_IPv6;			// Next self IP acquisition time
+	DDNS_EXTENSION_HOOKS ExtensionHooks;						// Optional extension hooks (guarded by Lock)
 };
 
 // DDNS Register Param
@@ -146,6 +158,7 @@ void DCGetStatus(DDNS_CLIENT *c, DDNS_CLIENT_STATUS *st);
 UINT DCChangeHostName(DDNS_CLIENT *c, char *hostname);
 void DCSetInternetSetting(DDNS_CLIENT *c, INTERNET_SETTING *t);
 void DCGetInternetSetting(DDNS_CLIENT *c, INTERNET_SETTING *t);
+void DcSetExtensionHooks(DDNS_CLIENT *c, DDNS_PACK_HOOK req_hook, DDNS_RESP_HOOK resp_hook, void *param);
 
 
 

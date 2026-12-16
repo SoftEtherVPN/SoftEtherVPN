@@ -237,6 +237,8 @@ void IPsecServerUdpPacketRecvProc(UDPLISTENER *u, LIST *packet_list)
 	L2TP_SERVER *l2tp;
 	IKE_SERVER *ike;
 	UINT64 now;
+	UINT ike_port = IPSEC_PORT_IPSEC_ISAKMP;
+	UINT natt_port = IPSEC_PORT_IPSEC_ESP_UDP;
 	static UCHAR zero8[8] = {0, 0, 0, 0, 0, 0, 0, 0, };
 	// Validate arguments
 	if (u == NULL || packet_list == NULL)
@@ -248,6 +250,19 @@ void IPsecServerUdpPacketRecvProc(UDPLISTENER *u, LIST *packet_list)
 	{
 		return;
 	}
+
+	Lock(s->LockSettings);
+	{
+		if (s->CustomIsakmpPort != 0)
+		{
+			ike_port = s->CustomIsakmpPort;
+		}
+		if (s->CustomEspUdpPort != 0)
+		{
+			natt_port = s->CustomEspUdpPort;
+		}
+	}
+	Unlock(s->LockSettings);
 
 	if (u->HostIPAddressListChanged)
 	{
@@ -298,6 +313,15 @@ void IPsecServerUdpPacketRecvProc(UDPLISTENER *u, LIST *packet_list)
 			{
 				UDPPACKET *p = LIST_DATA(packet_list, i);
 
+				if (p->DestPort == ike_port && ike_port != IPSEC_PORT_IPSEC_ISAKMP)
+				{
+					p->DestPort = IPSEC_PORT_IPSEC_ISAKMP;
+				}
+				else if (p->DestPort == natt_port && natt_port != IPSEC_PORT_IPSEC_ESP_UDP)
+				{
+					p->DestPort = IPSEC_PORT_IPSEC_ESP_UDP;
+				}
+
 				IPsecProcPacket(s, p);
 			}
 		}
@@ -307,6 +331,18 @@ void IPsecServerUdpPacketRecvProc(UDPLISTENER *u, LIST *packet_list)
 	L2TPProcessInterrupts(l2tp);
 
 	// L2TP packet transmission processing
+	for (i = 0;i < LIST_NUM(l2tp->SendPacketList);i++)
+	{
+		UDPPACKET *p = LIST_DATA(l2tp->SendPacketList, i);
+		if (p->SrcPort == IPSEC_PORT_IPSEC_ISAKMP && ike_port != IPSEC_PORT_IPSEC_ISAKMP)
+		{
+			p->SrcPort = ike_port;
+		}
+		else if (p->SrcPort == IPSEC_PORT_IPSEC_ESP_UDP && natt_port != IPSEC_PORT_IPSEC_ESP_UDP)
+		{
+			p->SrcPort = natt_port;
+		}
+	}
 	UdpListenerSendPackets(u, l2tp->SendPacketList);
 	DeleteAll(l2tp->SendPacketList);
 
@@ -337,6 +373,15 @@ void IPsecServerUdpPacketRecvProc(UDPLISTENER *u, LIST *packet_list)
 			p->Size += 8;
 
 			Free(old_data);
+		}
+
+		if (p->SrcPort == IPSEC_PORT_IPSEC_ISAKMP && ike_port != IPSEC_PORT_IPSEC_ISAKMP)
+		{
+			p->SrcPort = ike_port;
+		}
+		else if (p->SrcPort == IPSEC_PORT_IPSEC_ESP_UDP && natt_port != IPSEC_PORT_IPSEC_ESP_UDP)
+		{
+			p->SrcPort = natt_port;
 		}
 	}
 
@@ -458,8 +503,18 @@ void IPsecServerSetServices(IPSEC_SERVER *s, IPSEC_SERVICES *sl)
 
 		if (sl->L2TP_IPsec || sl->EtherIP_IPsec)
 		{
-			AddPortToUdpListener(s->UdpListener, IPSEC_PORT_IPSEC_ISAKMP);
-			AddPortToUdpListener(s->UdpListener, IPSEC_PORT_IPSEC_ESP_UDP);
+			UINT ike_port = (s->CustomIsakmpPort != 0) ? s->CustomIsakmpPort : IPSEC_PORT_IPSEC_ISAKMP;
+			UINT natt_port = (s->CustomEspUdpPort != 0) ? s->CustomEspUdpPort : IPSEC_PORT_IPSEC_ESP_UDP;
+			if (ike_port != IPSEC_PORT_IPSEC_ISAKMP)
+			{
+				DeletePortFromUdpListener(s->UdpListener, IPSEC_PORT_IPSEC_ISAKMP);
+			}
+			if (natt_port != IPSEC_PORT_IPSEC_ESP_UDP)
+			{
+				DeletePortFromUdpListener(s->UdpListener, IPSEC_PORT_IPSEC_ESP_UDP);
+			}
+			AddPortToUdpListener(s->UdpListener, ike_port);
+			AddPortToUdpListener(s->UdpListener, natt_port);
 			AddPortToUdpListener(s->UdpListener, IPSEC_PORT_IPSEC_ESP_RAW);
 			AddPortToUdpListener(s->UdpListener, IPSEC_PORT_IPSEC_ESP_RAW_WPF);
 		}
@@ -467,6 +522,14 @@ void IPsecServerSetServices(IPSEC_SERVER *s, IPSEC_SERVICES *sl)
 		{
 			DeletePortFromUdpListener(s->UdpListener, IPSEC_PORT_IPSEC_ISAKMP);
 			DeletePortFromUdpListener(s->UdpListener, IPSEC_PORT_IPSEC_ESP_UDP);
+			if (s->CustomIsakmpPort != 0)
+			{
+				DeletePortFromUdpListener(s->UdpListener, s->CustomIsakmpPort);
+			}
+			if (s->CustomEspUdpPort != 0)
+			{
+				DeletePortFromUdpListener(s->UdpListener, s->CustomEspUdpPort);
+			}
 			DeletePortFromUdpListener(s->UdpListener, IPSEC_PORT_IPSEC_ESP_RAW);
 			DeletePortFromUdpListener(s->UdpListener, IPSEC_PORT_IPSEC_ESP_RAW_WPF);
 		}
@@ -481,6 +544,41 @@ void IPsecServerSetServices(IPSEC_SERVER *s, IPSEC_SERVICES *sl)
 	Unlock(s->LockSettings);
 
 	Set(s->OsServiceCheckThreadEvent);
+}
+
+void IPsecServerSetCustomUdpPorts(IPSEC_SERVER *s, UINT isakmp_port, UINT esp_udp_port)
+{
+	if (s == NULL)
+	{
+		return;
+	}
+
+	Lock(s->LockSettings);
+	{
+		UINT old_ike = (s->CustomIsakmpPort != 0) ? s->CustomIsakmpPort : IPSEC_PORT_IPSEC_ISAKMP;
+		UINT old_natt = (s->CustomEspUdpPort != 0) ? s->CustomEspUdpPort : IPSEC_PORT_IPSEC_ESP_UDP;
+		UINT new_ike = (isakmp_port != 0 && isakmp_port <= 65535) ? isakmp_port : IPSEC_PORT_IPSEC_ISAKMP;
+		UINT new_natt = (esp_udp_port != 0 && esp_udp_port <= 65535) ? esp_udp_port : IPSEC_PORT_IPSEC_ESP_UDP;
+
+		if (old_ike != new_ike)
+		{
+			DeletePortFromUdpListener(s->UdpListener, old_ike);
+		}
+		if (old_natt != new_natt)
+		{
+			DeletePortFromUdpListener(s->UdpListener, old_natt);
+		}
+
+		s->CustomIsakmpPort = (isakmp_port != 0 && isakmp_port <= 65535) ? isakmp_port : 0;
+		s->CustomEspUdpPort = (esp_udp_port != 0 && esp_udp_port <= 65535) ? esp_udp_port : 0;
+
+		if (s->Services.L2TP_IPsec || s->Services.EtherIP_IPsec)
+		{
+			AddPortToUdpListener(s->UdpListener, new_ike);
+			AddPortToUdpListener(s->UdpListener, new_natt);
+		}
+	}
+	Unlock(s->LockSettings);
 }
 
 // Add the EtherIP key

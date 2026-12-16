@@ -695,6 +695,35 @@ void ProtoHandleDatagrams(UDPLISTENER *listener, LIST *datagrams)
 			const PROTO_CONTAINER *container = ProtoDetect(proto, PROTO_MODE_UDP, datagram->Data, datagram->Size);
 			if (container == NULL)
 			{
+				UINT j;
+				LIST *pre_replies = NewListFast(NULL);
+				bool handled_pre = false;
+				for (j = 0; j < LIST_NUM(proto->Containers); ++j)
+				{
+					const PROTO_CONTAINER *c = LIST_DATA(proto->Containers, j);
+					if (c != NULL && ProtoEnabled(proto, c->Name) &&
+						c->Impl != NULL && c->Impl->HandlePreSessionDatagram != NULL)
+					{
+						if (c->Impl->HandlePreSessionDatagram(datagram, pre_replies))
+						{
+							handled_pre = true;
+							break;
+						}
+					}
+				}
+				if (handled_pre && LIST_NUM(pre_replies) > 0)
+				{
+					/* UdpListenerSendPackets takes ownership of every queued UDPPACKET */
+					UdpListenerSendPackets(listener, pre_replies);
+				}
+				else
+				{
+					for (j = 0; j < LIST_NUM(pre_replies); ++j)
+					{
+						FreeUdpPacket(LIST_DATA(pre_replies, j));
+					}
+				}
+				ReleaseList(pre_replies);
 				continue;
 			}
 

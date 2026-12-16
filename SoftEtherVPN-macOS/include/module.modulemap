@@ -1,0 +1,5 @@
+module SoftEtherCore {
+    header "se_macos.h"
+    header "../helper/se_macos_helper.h"
+    export *
+}

@@ -145,9 +145,9 @@ add_subdirectory(Cedar)
 # Mayaqua kernel
 add_subdirectory(Mayaqua)
 
-# Desktop executables — not built for Android (the Android build only needs
-# the libraries, hamcorebuilder and the JNI target added by the app folder).
-if(NOT ANDROID)
+# Desktop executables — not built for Android or macOS subproject builds
+# (those builds only need the core libraries and their own targets).
+if(NOT ANDROID AND NOT SE_MACOS_SUBPROJECT)
   # vpnserver
   add_subdirectory(vpnserver)
 
@@ -166,14 +166,22 @@ endif()
 
 # libhamcore
 add_subdirectory(libhamcore)
+if(SE_MACOS_SUBPROJECT)
+  set_target_properties(libhamcore PROPERTIES
+    ARCHIVE_OUTPUT_DIRECTORY "${BUILD_DIRECTORY}"
+    OUTPUT_NAME "hamcore"
+  )
+endif()
 
 # hamcorebuilder utility
-add_subdirectory(hamcorebuilder)
+if(NOT SE_MACOS_SUBPROJECT)
+  add_subdirectory(hamcorebuilder)
+endif()
 
 # hamcore.se2 archive file (the builder binary must run on the build host;
 # for Android the archive is produced from a host build — see the app's assets
 # pipeline. hamcore.se2 itself is never committed: always generated.)
-if(NOT ANDROID)
+if(NOT ANDROID AND NOT SE_MACOS_SUBPROJECT)
 add_custom_target(hamcore-archive-build
   ALL
   DEPENDS "${BUILD_DIRECTORY}/hamcore.se2"
@@ -238,7 +246,7 @@ if(WIN32)
   add_subdirectory(vpnsetup)
 endif()
 
-if(UNIX)
+if(UNIX AND NOT SE_MACOS_SUBPROJECT)
   # Print message after installing the targets
   install(CODE "message(\"\n----------------------------------------------------------------------------------------------------------------------------\")")
   install(CODE "message(\"Build completed successfully.\n\")")

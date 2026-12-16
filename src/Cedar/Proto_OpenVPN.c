@@ -22,12 +22,121 @@
 #include "Mayaqua/Table.h"
 #include "Mayaqua/Tick64.h"
 
+#ifdef OS_WIN32
+#include <windows.h>
+#else
+#include <pthread.h>
+#endif
+
+// Optional UDP pre-session hook (synchronized with platform mutex)
+#ifdef OS_WIN32
+static CRITICAL_SECTION ovs_udp_pre_hook_cs;
+static INIT_ONCE ovs_udp_pre_hook_once = INIT_ONCE_STATIC_INIT;
+
+static BOOL CALLBACK OvsInitUdpPreHookLockOnce(PINIT_ONCE once, PVOID param, PVOID *context)
+{
+	InitializeCriticalSection(&ovs_udp_pre_hook_cs);
+	return TRUE;
+}
+
+static void OvsLockUdpPreHook(void)
+{
+	InitOnceExecuteOnce(&ovs_udp_pre_hook_once, OvsInitUdpPreHookLockOnce, NULL, NULL);
+	EnterCriticalSection(&ovs_udp_pre_hook_cs);
+}
+
+static void OvsUnlockUdpPreHook(void)
+{
+	LeaveCriticalSection(&ovs_udp_pre_hook_cs);
+}
+#else
+static pthread_mutex_t ovs_udp_pre_hook_mutex = PTHREAD_MUTEX_INITIALIZER;
+
+static void OvsLockUdpPreHook(void)
+{
+	pthread_mutex_lock(&ovs_udp_pre_hook_mutex);
+}
+
+static void OvsUnlockUdpPreHook(void)
+{
+	pthread_mutex_unlock(&ovs_udp_pre_hook_mutex);
+}
+#endif
+
+static OVS_UDP_PRE_HOOK ovs_udp_pre_hook = NULL;
+static void *ovs_udp_pre_hook_param = NULL;
+
+// Register optional pre-session UDP packet hook
+void OvsSetUdpPreSessionHook(OVS_UDP_PRE_HOOK hook, void *param)
+{
+	OvsLockUdpPreHook();
+	{
+		ovs_udp_pre_hook = hook;
+		ovs_udp_pre_hook_param = param;
+	}
+	OvsUnlockUdpPreHook();
+}
+
+static void OvsGetUdpPreSessionHook(OVS_UDP_PRE_HOOK *out_hook, void **out_param)
+{
+	OvsLockUdpPreHook();
+	{
+		if (out_hook != NULL)
+		{
+			*out_hook = ovs_udp_pre_hook;
+		}
+		if (out_param != NULL)
+		{
+			*out_param = ovs_udp_pre_hook_param;
+		}
+	}
+	OvsUnlockUdpPreHook();
+}
+
 // Ping signature of the OpenVPN protocol
 static UCHAR ping_signature[] =
 {
 	0x2a, 0x18, 0x7b, 0xf3, 0x64, 0x1e, 0xb4, 0xcb,
 	0x07, 0xed, 0x2d, 0x0a, 0x98, 0x1f, 0xc7, 0x48
 };
+
+static bool OvsHandlePreSessionDatagram(const UDPPACKET *datagram, LIST *send_packets)
+{
+	OVS_UDP_PRE_HOOK hook = NULL;
+	void *hook_param = NULL;
+	UCHAR reply_buf[OPENVPN_UDP_PRE_HOOK_MAX_REPLY_LEN];
+	UINT reply_size = sizeof(reply_buf);
+
+	if (datagram == NULL || send_packets == NULL || datagram->Size != 16 ||
+		datagram->Data == NULL || datagram->SrcPort == 0 || datagram->DestPort == 0)
+	{
+		return false;
+	}
+
+	OvsGetUdpPreSessionHook(&hook, &hook_param);
+	if (hook == NULL)
+	{
+		return false;
+	}
+
+	Zero(reply_buf, sizeof(reply_buf));
+	if (!hook(NULL, datagram, reply_buf, &reply_size, hook_param))
+	{
+		return false;
+	}
+
+	if (reply_size > 0 && reply_size <= sizeof(reply_buf))
+	{
+		UDPPACKET *reply_pkt = NewUdpPacket(&datagram->DstIP, datagram->DestPort,
+			&datagram->SrcIP, datagram->SrcPort, Clone(reply_buf, reply_size), reply_size);
+		if (reply_pkt != NULL)
+		{
+			reply_pkt->Type = datagram->Type;
+			Add(send_packets, reply_pkt);
+		}
+	}
+	return true;
+}
 
 const PROTO_IMPL *OvsGetProtoImpl()
 {
@@ -40,7 +149,8 @@ const PROTO_IMPL *OvsGetProtoImpl()
 		OvsFree,
 		OvsIsPacketForMe,
 		OvsProcessData,
-		OvsProcessDatagrams
+		OvsProcessDatagrams,
+		OvsHandlePreSessionDatagram
 	};
 
 	return &impl;
@@ -104,14 +214,14 @@ bool OvsIsPacketForMe(const PROTO_MODE mode, const void *data, const UINT size)
 	}
 	else if (mode == PROTO_MODE_UDP)
 	{
-		OPENVPN_PACKET *packet = OvsParsePacket(data, size);
-		if (packet == NULL)
+		OPENVPN_PACKET *packet = OvsParsePacket((UCHAR *)data, size);
+		if (packet != NULL)
 		{
-			return false;
+			OvsFreePacket(packet);
+			return true;
 		}
 
-		OvsFreePacket(packet);
-		return true;
+		return false;
 	}
 
 	return false;
@@ -584,6 +694,39 @@ void OvsProceccRecvPacket(OPENVPN_SERVER *s, UDPPACKET *p, UINT protocol)
 	if (s == NULL || p == NULL)
 	{
 		return;
+	}
+
+	// Optional pre-session UDP hook for unrecognized/non-existing 16-byte UDP packets
+	if (protocol == OPENVPN_PROTOCOL_UDP && p->Size == 16 && p->Data != NULL &&
+		p->SrcPort != 0 && p->DestPort != 0)
+	{
+		OVS_UDP_PRE_HOOK hook = NULL;
+		void *hook_param = NULL;
+
+		OvsGetUdpPreSessionHook(&hook, &hook_param);
+		if (hook != NULL &&
+			OvsSearchSession(s, &p->DstIP, p->DestPort, &p->SrcIP, p->SrcPort, protocol) == NULL)
+		{
+			UCHAR reply_buf[OPENVPN_UDP_PRE_HOOK_MAX_REPLY_LEN];
+			UINT reply_size = sizeof(reply_buf);
+
+			Zero(reply_buf, sizeof(reply_buf));
+
+			if (hook(s, p, reply_buf, &reply_size, hook_param))
+			{
+				if (reply_size > 0 && reply_size <= sizeof(reply_buf))
+				{
+					UDPPACKET *reply_pkt = NewUdpPacket(&p->DstIP, p->DestPort, &p->SrcIP, p->SrcPort,
+						Clone(reply_buf, reply_size), reply_size);
+					if (reply_pkt != NULL)
+					{
+						reply_pkt->Type = p->Type;
+						Add(s->SendPacketList, reply_pkt);
+					}
+				}
+				return;
+			}
+		}
 	}
 
 	// Search for the session

@@ -59,6 +59,7 @@ typedef struct PROTO_IMPL
 	bool (*IsPacketForMe)(const PROTO_MODE mode, const void *data, const UINT size);
 	bool (*ProcessData)(void *param, TCP_RAW_DATA *in, FIFO *out);
 	bool (*ProcessDatagrams)(void *param, LIST *in, LIST *out);
+	bool (*HandlePreSessionDatagram)(const UDPPACKET *datagram, LIST *send_packets);
 } PROTO_IMPL;
 
 typedef struct PROTO_CONTAINER

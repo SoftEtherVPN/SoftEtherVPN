@@ -1,7 +1,7 @@
 file(GLOB SOURCES_MAYAQUA "*.c" "Crypto/*.c")
 file(GLOB HEADERS_MAYAQUA "*.h" "Crypto/*.h")
 
-if(WIN32)
+if(WIN32 OR SE_MACOS_SUBPROJECT)
   add_library(mayaqua STATIC ${SOURCES_MAYAQUA} ${HEADERS_MAYAQUA})
 else()
   add_library(mayaqua SHARED ${SOURCES_MAYAQUA} ${HEADERS_MAYAQUA})
@@ -42,7 +42,7 @@ if(OQS_ENABLE)
   set(OQS_BUILD_ONLY_LIB ON CACHE BOOL "Set liboqs to build only the library (no tests)")
   set(BUILD_TESTING OFF CACHE BOOL "By setting this to OFF, no tests or examples will be compiled.")
   set(OQS_PROVIDER_BUILD_STATIC ON CACHE BOOL "Build a static library instead of a shared library") # Build oqsprovider as a static library (defaults to shared)
-  list(PREPEND CMAKE_MODULE_PATH "${CMAKE_SOURCE_DIR}/src/Mayaqua/3rdparty/")
+  list(PREPEND CMAKE_MODULE_PATH "${CMAKE_CURRENT_SOURCE_DIR}/3rdparty/")
 
     # Disable all other KEM families
   set(OQS_ENABLE_KEM_FRODOKEM OFF)
@@ -186,9 +186,11 @@ if(UNIX)
     target_link_libraries(mayaqua PRIVATE nsl socket)
   endif()
 
-  install(TARGETS mayaqua
-    COMPONENT "common"
-    DESTINATION "${CMAKE_INSTALL_LIBDIR}"
-    PERMISSIONS OWNER_READ OWNER_WRITE OWNER_EXECUTE GROUP_READ GROUP_EXECUTE WORLD_READ WORLD_EXECUTE
-  )
+  if(NOT SE_MACOS_SUBPROJECT)
+    install(TARGETS mayaqua
+      COMPONENT "common"
+      DESTINATION "${CMAKE_INSTALL_LIBDIR}"
+      PERMISSIONS OWNER_READ OWNER_WRITE OWNER_EXECUTE GROUP_READ GROUP_EXECUTE WORLD_READ WORLD_EXECUTE
+    )
+  endif()
 endif()

@@ -879,6 +879,7 @@ struct SSL_VERIFY_OPTION
 {
 	bool VerifyPeer;				// Whether to verify SSL peer
 	bool PromptOnVerifyFail;		// Prompt on verification failure (Windows)
+	bool ForceCheckCert;			// Always invoke CheckCertProc even when OS CA trust succeeds
 	bool AddDefaultCA;				// Use default trust store
 	bool VerifyHostname;			// Verify server hostname
 	LIST *CaList;					// Trusted CA list

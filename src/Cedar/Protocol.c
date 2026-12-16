@@ -4407,12 +4407,18 @@ REDIRECTED:
 
 	PrintStatus(sess, _UU("STATUS_5"));
 
-	// Prompt user whether to continue on verification errors
-	if ((c->Err == ERR_CERT_NOT_TRUSTED || c->Err == ERR_HOSTNAME_MISMATCH || c->Err == ERR_SERVER_CERT_EXPIRES) && ClientCheckServerCert(c, &expired) == false)
+	// Prompt user whether to continue on verification errors (or forced custom cert policy)
+	if ((c->Err == ERR_CERT_NOT_TRUSTED || c->Err == ERR_HOSTNAME_MISMATCH || c->Err == ERR_SERVER_CERT_EXPIRES ||
+		(c->Session->SslOption != NULL && c->Session->SslOption->ForceCheckCert)) &&
+		ClientCheckServerCert(c, &expired) == false)
 	{
 		if (expired)
 		{
 			c->Err = ERR_SERVER_CERT_EXPIRES;
+		}
+		else if (c->Err == ERR_NO_ERROR)
+		{
+			c->Err = ERR_CERT_NOT_TRUSTED;
 		}
 
 		// Do not retry if untrusted or hostname mismatched
