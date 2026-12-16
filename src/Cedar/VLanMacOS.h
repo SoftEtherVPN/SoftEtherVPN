@@ -23,6 +23,7 @@
 #define	MACOS_TUN_READ_BUF				2048
 #define	MACOS_TUN_DRAIN_PKTS			128
 #define	MACOS_TUN_DRAIN_BYTES			(128 * 1024)
+#define	MACOS_TUN_BACKPRESSURE_MS		5
 
 // IPv6 Router Solicitation pacing constants (client side; RA/NDT tracking is in IPC.c).
 #define	MACOS_IPV6_RS_MAX				20
@@ -105,8 +106,6 @@ struct VLAN_MACOS
 	IP Ipv6StaticAddr, Ipv6StaticMask, Ipv6StaticGw, Ipv6StaticDns;
 
 	volatile bool Ipv6Configuring;
-	volatile bool Ipv6GateStop;
-	THREAD *Ipv6GateThread;
 	UINT Ipv6RsTries;
 	UINT64 Ipv6RsNext;
 

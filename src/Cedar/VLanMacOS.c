@@ -36,10 +36,7 @@
 static void VLanMacOSSetError(VLAN_MACOS *v, const char *msg);
 static VLAN_MACOS *VLanMacOSGetParam(SESSION *s);
 static bool VLanMacOSShouldStop(VLAN_MACOS *v);
-static bool VLanMacOSGateShouldStop(VLAN_MACOS *v);
 static void VLanMacOSThread(THREAD *thread, void *param);
-static void VLanMacOSIPv6GateThread(THREAD *thread, void *param);
-static void VLanMacOSStopIpv6Gate(VLAN_MACOS *v);
 static UINT VLanMacOSDhcpRenewIntervalSec(VLAN_MACOS *v);
 static bool VLanMacOSIPv6CachedUsable(VLAN_MACOS *v);
 static bool VLanMacOSIPv6HasAddressGrantingAnswer(VLAN_MACOS *v);
@@ -182,33 +179,6 @@ static bool VLanMacOSShouldStop(VLAN_MACOS *v)
 	Lock(v->Lock);
 	{
 		if (v->Halt)
-		{
-			stop = true;
-		}
-		else if (v->Session != NULL &&
-			(v->Session->Halt || v->Session->ForceStopFlag ||
-			 v->Session->ClientStatus == CLIENT_STATUS_IDLE))
-		{
-			stop = true;
-		}
-	}
-	Unlock(v->Lock);
-
-	return stop;
-}
-
-static bool VLanMacOSGateShouldStop(VLAN_MACOS *v)
-{
-	bool stop = false;
-
-	if (v == NULL)
-	{
-		return true;
-	}
-
-	Lock(v->Lock);
-	{
-		if (v->Halt || v->Ipv6GateStop || v->ErrorOccured)
 		{
 			stop = true;
 		}
@@ -662,7 +632,6 @@ static void VLanMacOSPaFree(SESSION *s)
 				v->HasSessionRef = false;
 			}
 			v->Halt = true;
-			v->Ipv6GateStop = true;
 		}
 	}
 	Unlock(v->Lock);
@@ -683,66 +652,6 @@ static void VLanMacOSPaFree(SESSION *s)
 	if (old_has_ref && old_s != NULL && old_s->ref != NULL)
 	{
 		ReleaseSession(old_s);
-	}
-}
-
-static void VLanMacOSIPv6GateThread(THREAD *thread, void *param)
-{
-	VLAN_MACOS *v = (VLAN_MACOS *)param;
-	UINT64 next = 0;
-
-	if (v == NULL)
-	{
-		return;
-	}
-
-	while (!VLanMacOSGateShouldStop(v))
-	{
-		if (v->Ipv6RsTries >= MACOS_IPV6_RS_MAX && !VLanMacOSIPv6CachedUsable(v))
-		{
-			break;
-		}
-
-		if (Tick64() >= next)
-		{
-			IPCSendIPv6RouterSoliciation(v->Ipc, false);
-
-			v->Ipv6RsTries++;
-			next = Tick64() + MACOS_IPV6_RS_INTERVAL_MS;
-
-			if (v->Cancel != NULL)
-			{
-				Cancel(v->Cancel);
-			}
-		}
-
-		SleepThread(100);
-	}
-
-	v->Ipv6RsNext = next;
-}
-
-static void VLanMacOSStopIpv6Gate(VLAN_MACOS *v)
-{
-	THREAD *gate_th = NULL;
-
-	if (v == NULL)
-	{
-		return;
-	}
-
-	Lock(v->Lock);
-	{
-		v->Ipv6GateStop = true;
-		gate_th = v->Ipv6GateThread;
-		v->Ipv6GateThread = NULL;
-	}
-	Unlock(v->Lock);
-
-	if (gate_th != NULL)
-	{
-		WaitThread(gate_th, INFINITE);
-		ReleaseThread(gate_th);
 	}
 }
 
@@ -859,13 +768,18 @@ static bool VLanMacOSForwardUtunFrame(VLAN_MACOS *v, const UCHAR *buf, UINT len)
 // Returns:
 //   1  on successful write
 //   0  if block is malformed or oversized (caller should drop & free it)
-//  -1  if write() failed (inspect errno)
+//  -2  if write() is temporarily backpressured (EAGAIN / EWOULDBLOCK / wr == 0)
+//  -3  if interrupted by signal (EINTR)
+//  -4  if datagram exceeded socket/interface MTU (EMSGSIZE; drop single block)
+//  -5  if kernel/peer queue is saturated (ENOBUFS; poll() briefly without POLLOUT)
+//  -1  if write() failed fatally (caller should detach TunFd)
 static int VLanMacOSWriteUtunFrame(int fd, BLOCK *b)
 {
 	UCHAR frame[MACOS_TUN_MAX_FRAME_SIZE];
 	UCHAR ver;
 	uint32_t af_net;
 	ssize_t wr;
+	int err;
 
 	if (fd < 0 || b == NULL || b->Buf == NULL || b->Size == 0 || b->Size > MACOS_TUN_MAX_IP_SIZE)
 	{
@@ -901,6 +815,28 @@ static int VLanMacOSWriteUtunFrame(int fd, BLOCK *b)
 	if (wr > 0)
 	{
 		return 1;
+	}
+	if (wr == 0)
+	{
+		return -2;
+	}
+
+	err = errno;
+	if (err == EAGAIN || err == EWOULDBLOCK)
+	{
+		return -2;
+	}
+	if (err == EINTR)
+	{
+		return -3;
+	}
+	if (err == EMSGSIZE)
+	{
+		return -4;
+	}
+	if (err == ENOBUFS)
+	{
+		return -5;
 	}
 
 	return -1;
@@ -986,10 +922,23 @@ static void VLanMacOSThread(THREAD *thread, void *param)
 		if (!v->Halt)
 		{
 			v->Ipv6Configuring = true;
-			v->Ipv6GateStop = false;
-			v->Ipv6GateThread = NewThread(VLanMacOSIPv6GateThread, v);
 		}
 		Unlock(v->Lock);
+
+		/* Drive initial Router Solicitation strictly on VLanMacOSThread so v->Ipc and
+		 * v->Ipc->FlushList are never mutated concurrently while IPCDhcpAllocateIP runs. */
+		if (!VLanMacOSShouldStop(v) &&
+			(v->Ipv6RsTries < MACOS_IPV6_RS_MAX || VLanMacOSIPv6CachedUsable(v)))
+		{
+			IPCSendIPv6RouterSoliciation(v->Ipc, false);
+			IPCProcessInterrupts(v->Ipc);
+			v->Ipv6RsTries++;
+			v->Ipv6RsNext = Tick64() + MACOS_IPV6_RS_INTERVAL_MS;
+			if (v->Cancel != NULL)
+			{
+				Cancel(v->Cancel);
+			}
+		}
 	}
 
 	if (v->Ipv4Enabled)
@@ -1078,8 +1027,6 @@ static void VLanMacOSThread(THREAD *thread, void *param)
 
 			if (!ret)
 			{
-				VLanMacOSStopIpv6Gate(v);
-
 				if (IsTubeConnected(v->DhcpHaltTube) && !VLanMacOSShouldStop(v))
 				{
 					VLanMacOSSetError(v, "No DHCP server responded on this hub.");
@@ -1096,8 +1043,6 @@ static void VLanMacOSThread(THREAD *thread, void *param)
 		IPC_PROTO_SET_STATUS(v->Ipc, IPv4State, IPC_PROTO_STATUS_OPENED);
 	}
 
-	VLanMacOSStopIpv6Gate(v);
-
 	if (v->Ipv6Enabled && v->Ipv6StaticMode == false)
 	{
 		while (LIST_NUM(v->Ipc->IPv6RouterAdvs) == 0 &&
@@ -1113,6 +1058,7 @@ static void VLanMacOSThread(THREAD *thread, void *param)
 			if (LIST_NUM(v->Ipc->IPv6RouterAdvs) == 0 && Tick64() >= v->Ipv6RsNext)
 			{
 				IPCSendIPv6RouterSoliciation(v->Ipc, false);
+				IPCProcessInterrupts(v->Ipc);
 
 				v->Ipv6RsTries++;
 				v->Ipv6RsNext = Tick64() + MACOS_IPV6_RS_INTERVAL_MS;
@@ -1123,7 +1069,22 @@ static void VLanMacOSThread(THREAD *thread, void *param)
 				}
 			}
 
-			SleepThread(100);
+			if (LIST_NUM(v->Ipc->IPv6RouterAdvs) != 0)
+			{
+				break;
+			}
+
+			if (IsTubeConnected(v->TubeToIpc) && IsTubeConnected(v->DhcpHaltTube))
+			{
+				TUBE *wait_tubes[2];
+				wait_tubes[0] = v->TubeToIpc;
+				wait_tubes[1] = v->DhcpHaltTube;
+				WaitForTubes(wait_tubes, 2, 100);
+			}
+			else
+			{
+				SleepThread(10);
+			}
 		}
 
 		IPCProcessL3EventsEx(v->Ipc, Tick64());
@@ -1163,6 +1124,10 @@ static void VLanMacOSThread(THREAD *thread, void *param)
 	// Main L2 <-> L3 utun pump loop
 	{
 		BLOCK *pending = NULL;
+		bool write_blocked = false;
+		bool write_wait_pollout = false;
+		UINT64 write_retry_after = 0;
+		int last_tun_fd = -1;
 		UCHAR tun_buf[MACOS_TUN_READ_BUF];
 		int tun_pkt = 0;
 		int tun_dbytes = 0;
@@ -1189,6 +1154,7 @@ static void VLanMacOSThread(THREAD *thread, void *param)
 				VLanMacOSIPv6NeedsRouterSolicitation(v) && Tick64() >= v->Ipv6RsNext)
 			{
 				IPCSendIPv6RouterSoliciation(v->Ipc, false);
+				IPCProcessInterrupts(v->Ipc);
 				v->Ipv6RsTries++;
 				v->Ipv6RsNext = Tick64() + MACOS_IPV6_RS_INTERVAL_MS;
 				wake_session_tx = true;
@@ -1206,8 +1172,19 @@ static void VLanMacOSThread(THREAD *thread, void *param)
 			{
 				int fd = v->TunFd;
 
+				if (fd != last_tun_fd)
+				{
+					last_tun_fd = fd;
+					write_blocked = false;
+					write_wait_pollout = false;
+					write_retry_after = 0;
+				}
+
 				if (fd < 0)
 				{
+					write_blocked = false;
+					write_wait_pollout = false;
+					write_retry_after = 0;
 					if (pending != NULL)
 					{
 						FreeBlock(pending);
@@ -1241,15 +1218,27 @@ static void VLanMacOSThread(THREAD *thread, void *param)
 				}
 
 				{
-					bool has_rx = (pending != NULL) ||
+					UINT64 now = Tick64();
+					bool tx_ready_now = !write_blocked ||
+						(!write_wait_pollout && now >= write_retry_after);
+					bool has_rx = tx_ready_now && ((pending != NULL) ||
 						(v->Ipc->IPv4ReceivedQueue->num_item > 0) ||
-						(v->Ipv6Enabled && v->Ipc->IPv6ReceivedQueue->num_item > 0);
+						(v->Ipv6Enabled && v->Ipc->IPv6ReceivedQueue->num_item > 0));
 					int poll_timeout = has_rx ? 0 : MACOS_GETNEXT_TIMEOUT_MS;
 					struct pollfd pfds[3];
 					int pr;
 
+					if (write_blocked && !write_wait_pollout && write_retry_after > now)
+					{
+						UINT64 rem = write_retry_after - now;
+						if (rem < (UINT64)poll_timeout)
+						{
+							poll_timeout = (int)rem;
+						}
+					}
+
 					pfds[0].fd = fd;
-					pfds[0].events = POLLIN;
+					pfds[0].events = (write_blocked && write_wait_pollout) ? (POLLIN | POLLOUT) : POLLIN;
 					pfds[0].revents = 0;
 					pfds[1].fd = v->WakePipe[0];
 					pfds[1].events = POLLIN;
@@ -1267,9 +1256,13 @@ static void VLanMacOSThread(THREAD *thread, void *param)
 					}
 
 					if (pr > 0 && (pfds[0].revents & (POLLERR | POLLHUP | POLLNVAL)) &&
-						!(pfds[0].revents & POLLIN))
+						!(pfds[0].revents & (POLLIN | POLLOUT)))
 					{
 						v->TunFd = -1;
+						last_tun_fd = -1;
+						write_blocked = false;
+						write_wait_pollout = false;
+						write_retry_after = 0;
 						FreeBlock(pending);
 						pending = NULL;
 						Unlock(v->TunLock);
@@ -1335,56 +1328,86 @@ static void VLanMacOSThread(THREAD *thread, void *param)
 					}
 
 					{
-						int tx_batch = 0;
+						bool from_pollout = (write_blocked && write_wait_pollout &&
+							pr > 0 && (pfds[0].revents & POLLOUT) != 0);
+						bool can_write = !write_blocked || from_pollout ||
+							(!write_wait_pollout && Tick64() >= write_retry_after);
 
-						while (tx_batch < MACOS_TUN_DRAIN_PKTS)
+						if (can_write)
 						{
-							int wr;
+							bool was_write_blocked = write_blocked;
+							int tx_batch = 0;
 
-							if (pending == NULL)
+							while (tx_batch < MACOS_TUN_DRAIN_PKTS)
 							{
-								pending = IPCRecvIPv4(v->Ipc);
-								if (pending == NULL && v->Ipv6Enabled)
-								{
-									pending = IPCIPv6Recv(v->Ipc);
-								}
+								int wr;
+
 								if (pending == NULL)
 								{
+									pending = IPCRecvIPv4(v->Ipc);
+									if (pending == NULL && v->Ipv6Enabled)
+									{
+										pending = IPCIPv6Recv(v->Ipc);
+									}
+									if (pending == NULL)
+									{
+										write_blocked = false;
+										write_wait_pollout = false;
+										write_retry_after = 0;
+										break;
+									}
+								}
+
+								wr = VLanMacOSWriteUtunFrame(fd, pending);
+								if (wr > 0)
+								{
+									FreeBlock(pending);
+									pending = NULL;
+									tx_batch++;
+									write_blocked = false;
+									write_wait_pollout = false;
+									write_retry_after = 0;
+								}
+								else if (wr == 0 || wr == -4)
+								{
+									FreeBlock(pending);
+									pending = NULL;
+									write_blocked = false;
+									write_wait_pollout = false;
+									write_retry_after = 0;
+								}
+								else if (wr == -3)
+								{
+									continue;
+								}
+								else if (wr == -2 || wr == -5)
+								{
+									write_blocked = true;
+									if (wr == -5 || (tx_batch == 0 && was_write_blocked && from_pollout))
+									{
+										/* ENOBUFS or level-ready POLLOUT that accepted zero bytes:
+										 * yield in poll() without POLLOUT to avoid 100% CPU spinning. */
+										write_wait_pollout = false;
+										write_retry_after = Tick64() + MACOS_TUN_BACKPRESSURE_MS;
+									}
+									else
+									{
+										write_wait_pollout = true;
+										write_retry_after = 0;
+									}
 									break;
 								}
-							}
-
-							wr = VLanMacOSWriteUtunFrame(fd, pending);
-							if (wr > 0)
-							{
-								FreeBlock(pending);
-								pending = NULL;
-								tx_batch++;
-							}
-							else if (wr == 0)
-							{
-								FreeBlock(pending);
-								pending = NULL;
-							}
-							else if (errno == EAGAIN || errno == EWOULDBLOCK || errno == ENOBUFS)
-							{
-								break;
-							}
-							else if (errno == EINTR)
-							{
-								continue;
-							}
-							else if (errno == EMSGSIZE)
-							{
-								FreeBlock(pending);
-								pending = NULL;
-							}
-							else
-							{
-								v->TunFd = -1;
-								FreeBlock(pending);
-								pending = NULL;
-								break;
+								else
+								{
+									v->TunFd = -1;
+									last_tun_fd = -1;
+									write_blocked = false;
+									write_wait_pollout = false;
+									write_retry_after = 0;
+									FreeBlock(pending);
+									pending = NULL;
+									break;
+								}
 							}
 						}
 					}
@@ -1523,7 +1546,6 @@ void VLanMacOSAbortDhcp(VLAN_MACOS *v)
 void VLanMacOSFree(VLAN_MACOS *v)
 {
 	THREAD *main_th = NULL;
-	THREAD *gate_th = NULL;
 	SESSION *old_s = NULL;
 	bool old_has_ref = false;
 
@@ -1535,9 +1557,6 @@ void VLanMacOSFree(VLAN_MACOS *v)
 	Lock(v->Lock);
 	{
 		v->Halt = true;
-		v->Ipv6GateStop = true;
-		gate_th = v->Ipv6GateThread;
-		v->Ipv6GateThread = NULL;
 		main_th = v->Thread;
 		v->Thread = NULL;
 	}
@@ -1553,12 +1572,6 @@ void VLanMacOSFree(VLAN_MACOS *v)
 	if (v->Cancel != NULL)
 	{
 		Cancel(v->Cancel);
-	}
-
-	if (gate_th != NULL)
-	{
-		WaitThread(gate_th, INFINITE);
-		ReleaseThread(gate_th);
 	}
 
 	if (main_th != NULL)

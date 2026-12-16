@@ -16,6 +16,7 @@
 #include <stdio.h>
 #include <stdlib.h>
 #include <string.h>
+#include <sys/resource.h>
 #include <sys/socket.h>
 #include <unistd.h>
 
@@ -449,7 +450,71 @@ typedef struct MOCK_DHCP_CTX
 	IP gateway_ip;
 	IP dns1_ip;
 	IP server_ip;
+	bool answer_ipv6_ra;
+	IPV6_ADDR ipv6_prefix;
+	UCHAR ipv6_prefix_len;
+	IPV6_ADDR ipv6_router_ll;
+	volatile UINT dhcp_discover_count;
+	volatile UINT dhcp_request_count;
+	volatile UINT ipv6_rs_count;
 } MOCK_DHCP_CTX;
+
+static void SendMockRouterAdvertisement(MOCK_DHCP_CTX *ctx, const UCHAR *client_mac)
+{
+	ICMPV6_ROUTER_ADVERTISEMENT_HEADER ra_hdr;
+	Zero(&ra_hdr, sizeof(ra_hdr));
+	ra_hdr.CurHopLimit = 64;
+	ra_hdr.Flags = 0;
+	ra_hdr.Lifetime = Endian16(1800);
+
+	ICMPV6_OPTION_LINK_LAYER link_opt;
+	Zero(&link_opt, sizeof(link_opt));
+	memcpy(link_opt.Address, ctx->server_mac, 6);
+
+	ICMPV6_OPTION_PREFIX prefix_opt;
+	Zero(&prefix_opt, sizeof(prefix_opt));
+	prefix_opt.SubnetLength = (ctx->ipv6_prefix_len > 0) ? ctx->ipv6_prefix_len : 64;
+	prefix_opt.Flags = ICMPV6_OPTION_PREFIX_FLAG_ONLINK | ICMPV6_OPTION_PREFIX_FLAG_AUTO;
+	prefix_opt.ValidLifetime = Endian32(86400);
+	prefix_opt.PreferredLifetime = Endian32(14400);
+	memcpy(&prefix_opt.Prefix, &ctx->ipv6_prefix, sizeof(IPV6_ADDR));
+
+	ICMPV6_OPTION_LIST opt_list;
+	Zero(&opt_list, sizeof(opt_list));
+	opt_list.SourceLinkLayer = &link_opt;
+	opt_list.Prefix[0] = &prefix_opt;
+
+	BUF *opt_buf = BuildICMPv6Options(&opt_list);
+	TEST_ASSERT(opt_buf != NULL);
+
+	BUF *ra_body = NewBuf();
+	WriteBuf(ra_body, &ra_hdr, sizeof(ra_hdr));
+	WriteBufBuf(ra_body, opt_buf);
+	FreeBuf(opt_buf);
+
+	IPV6_ADDR dst_all_nodes;
+	Zero(&dst_all_nodes, sizeof(dst_all_nodes));
+	dst_all_nodes.Value[0] = 0xff;
+	dst_all_nodes.Value[1] = 0x02;
+	dst_all_nodes.Value[15] = 0x01;
+
+	BUF *ip6_pkt = BuildICMPv6(&ctx->ipv6_router_ll, &dst_all_nodes, 255,
+		ICMPV6_TYPE_ROUTER_ADVERTISEMENT, 0, ra_body->Buf, ra_body->Size, 0);
+	FreeBuf(ra_body);
+	TEST_ASSERT(ip6_pkt != NULL);
+
+	UINT eth_len = 14 + ip6_pkt->Size;
+	UCHAR *eth = ZeroMalloc(eth_len);
+	memcpy(eth + 0, client_mac, 6);
+	memcpy(eth + 6, ctx->server_mac, 6);
+	WRITE_USHORT(eth + 12, MAC_PROTO_IPV6);
+	Copy(eth + 14, ip6_pkt->Buf, ip6_pkt->Size);
+
+	TubeSendEx(ctx->v->TubeToIpc, eth, eth_len, NULL, false);
+
+	Free(eth);
+	FreeBuf(ip6_pkt);
+}
 
 static void SendMockDhcpReply(MOCK_DHCP_CTX *ctx, UINT tran_id, UCHAR opcode, const UCHAR *client_mac)
 {
@@ -551,13 +616,23 @@ static void *MockDhcpResponderThread(void *arg)
 				UINT xid = Endian32(d->Header->TransactionId);
 				if (d->OpCode == DHCP_DISCOVER)
 				{
+					__atomic_add_fetch(&ctx->dhcp_discover_count, 1, __ATOMIC_RELAXED);
 					SendMockDhcpReply(ctx, xid, DHCP_OFFER, d->Header->ClientMacAddress);
 				}
 				else if (d->OpCode == DHCP_REQUEST)
 				{
+					__atomic_add_fetch(&ctx->dhcp_request_count, 1, __ATOMIC_RELAXED);
 					SendMockDhcpReply(ctx, xid, DHCP_ACK, d->Header->ClientMacAddress);
 				}
 				FreeDHCPv4Data(d);
+			}
+			else if (ctx->answer_ipv6_ra &&
+				pkt->TypeL3 == L3_IPV6 &&
+				pkt->TypeL4 == L4_ICMPV6 &&
+				pkt->ICMPv6HeaderPacketInfo.Type == ICMPV6_TYPE_ROUTER_SOLICIATION)
+			{
+				__atomic_add_fetch(&ctx->ipv6_rs_count, 1, __ATOMIC_RELAXED);
+				SendMockRouterAdvertisement(ctx, pkt->MacAddressSrc);
 			}
 			FreePacket(pkt);
 		}
@@ -658,6 +733,204 @@ static void TestDhcpWaitForConfigAndTimeoutAndTunSwap(void)
 	printf("TestDhcpWaitForConfigAndTimeoutAndTunSwap: PASS\n");
 }
 
+static void TestDualStackDhcpAndIpv6RaStartup(void)
+{
+	for (UINT iter = 0; iter < 3; iter++)
+	{
+		VLAN_MACOS *v = VLanMacOSNew();
+		TEST_ASSERT(v != NULL);
+		VLanMacOSSetIPv4Enabled(v, true);
+		VLanMacOSSetIPv6Enabled(v, true);
+
+		MOCK_DHCP_CTX ctx;
+		Zero(&ctx, sizeof(ctx));
+		ctx.v = v;
+		ctx.server_mac[0] = 0x02;
+		ctx.server_mac[1] = 0xDE;
+		ctx.server_mac[2] = 0xAD;
+		ctx.server_mac[3] = 0xBE;
+		ctx.server_mac[4] = 0xEF;
+		ctx.server_mac[5] = 0x02;
+		SetIP(&ctx.offered_ip, 192, 168, 40, 20);
+		SetIP(&ctx.subnet_mask, 255, 255, 255, 0);
+		SetIP(&ctx.gateway_ip, 192, 168, 40, 1);
+		SetIP(&ctx.dns1_ip, 192, 168, 40, 1);
+		SetIP(&ctx.server_ip, 192, 168, 40, 1);
+
+		ctx.answer_ipv6_ra = true;
+		ctx.ipv6_prefix_len = 64;
+		/* 2001:db8:1::/64 */
+		ctx.ipv6_prefix.Value[0] = 0x20;
+		ctx.ipv6_prefix.Value[1] = 0x01;
+		ctx.ipv6_prefix.Value[2] = 0x0d;
+		ctx.ipv6_prefix.Value[3] = 0xb8;
+		ctx.ipv6_prefix.Value[4] = 0x00;
+		ctx.ipv6_prefix.Value[5] = 0x01;
+		/* fe80::1 */
+		ctx.ipv6_router_ll.Value[0] = 0xfe;
+		ctx.ipv6_router_ll.Value[1] = 0x80;
+		ctx.ipv6_router_ll.Value[15] = 0x01;
+
+		pthread_t th;
+		TEST_ASSERT(pthread_create(&th, NULL, MockDhcpResponderThread, &ctx) == 0);
+		TEST_ASSERT(VLanMacOSStart(v) == true);
+
+		VLAN_MACOS_IP_INFO info;
+		Zero(&info, sizeof(info));
+		TEST_ASSERT(VLanMacOSWaitForConfig(v, 5000, &info) == true);
+
+		TEST_ASSERT(info.HasIpv4 == true);
+		TEST_ASSERT(CmpIpAddr(&info.Ip, &ctx.offered_ip) == 0);
+		TEST_ASSERT(CmpIpAddr(&info.Mask, &ctx.subnet_mask) == 0);
+		TEST_ASSERT(CmpIpAddr(&info.Gateway, &ctx.gateway_ip) == 0);
+		TEST_ASSERT(CmpIpAddr(&info.Dns1, &ctx.dns1_ip) == 0);
+
+		TEST_ASSERT(info.HasIpv6 == true);
+		TEST_ASSERT(IsIP6(&info.Ipv6Addr));
+		TEST_ASSERT(memcmp(info.Ipv6Addr.address, ctx.ipv6_prefix.Value, 8) == 0);
+		const UCHAR *mac = VLanMacOSGetMacAddress(v);
+		TEST_ASSERT(mac != NULL);
+		TEST_ASSERT(info.Ipv6Addr.address[8] == (UCHAR)(mac[0] ^ 0x02));
+		TEST_ASSERT(info.Ipv6Addr.address[9] == mac[1]);
+		TEST_ASSERT(info.Ipv6Addr.address[10] == mac[2]);
+		TEST_ASSERT(info.Ipv6Addr.address[11] == 0xff);
+		TEST_ASSERT(info.Ipv6Addr.address[12] == 0xfe);
+		TEST_ASSERT(info.Ipv6Addr.address[13] == mac[3]);
+		TEST_ASSERT(info.Ipv6Addr.address[14] == mac[4]);
+		TEST_ASSERT(info.Ipv6Addr.address[15] == mac[5]);
+
+		IP expected_router;
+		IPv6AddrToIP(&expected_router, &ctx.ipv6_router_ll);
+		TEST_ASSERT(CmpIpAddr(&info.Ipv6Router, &expected_router) == 0);
+		TEST_ASSERT(ctx.dhcp_discover_count >= 1);
+		TEST_ASSERT(ctx.dhcp_request_count >= 1);
+		TEST_ASSERT(ctx.ipv6_rs_count >= 1);
+
+		ctx.stop = true;
+		pthread_join(th, NULL);
+		VLanMacOSFree(v);
+	}
+
+	printf("TestDualStackDhcpAndIpv6RaStartup: PASS\n");
+}
+
+static UINT64 RusageTotalCpuMicros(const struct rusage *ru)
+{
+	return ((UINT64)ru->ru_utime.tv_sec * 1000000ULL + (UINT64)ru->ru_utime.tv_usec) +
+		((UINT64)ru->ru_stime.tv_sec * 1000000ULL + (UINT64)ru->ru_stime.tv_usec);
+}
+
+static void TestTunFdWriteBackpressureNonSpinning(void)
+{
+	VLAN_MACOS *v = VLanMacOSNew();
+	TEST_ASSERT(v != NULL);
+
+	IP ip, mask, gw, dns1;
+	SetIP(&ip, 10, 77, 0, 2);
+	SetIP(&mask, 255, 255, 255, 0);
+	SetIP(&gw, 10, 77, 0, 1);
+	SetIP(&dns1, 1, 1, 1, 1);
+	VLanMacOSSetStaticIPv4(v, &ip, &mask, &gw, &dns1, NULL);
+
+	VLAN_MACOS_IP_INFO info;
+	TEST_ASSERT(VLanMacOSWaitForConfig(v, 3000, &info) == true);
+
+	int sv[2] = {-1, -1};
+	TEST_ASSERT(socketpair(AF_UNIX, SOCK_DGRAM, 0, sv) == 0);
+
+	/* Constrain socket buffers so a burst triggers write backpressure quickly. */
+	int small_buf = 4096;
+	TEST_ASSERT(setsockopt(sv[0], SOL_SOCKET, SO_SNDBUF, &small_buf, sizeof(small_buf)) == 0);
+	TEST_ASSERT(setsockopt(sv[1], SOL_SOCKET, SO_RCVBUF, &small_buf, sizeof(small_buf)) == 0);
+
+	VLanMacOSSetTunFd(v, sv[0]);
+
+	const UINT total_pkts = 32;
+	UCHAR src_mac[6] = {0x02, 0xCA, 0xFE, 0xBA, 0xBE, 0x77};
+	const UCHAR *dst_mac = VLanMacOSGetMacAddress(v);
+	TEST_ASSERT(dst_mac != NULL);
+
+	UCHAR payload[1372];
+	memset(payload, 0xA5, sizeof(payload));
+
+	for (UINT i = 0; i < total_pkts; i++)
+	{
+		uint32_t seq_be = htonl((uint32_t)i);
+		memcpy(payload, &seq_be, sizeof(seq_be));
+
+		UCHAR l3_buf[1500];
+		UINT l3_len = 0;
+		BuildIpv4UdpPacket(l3_buf, sizeof(l3_buf), &l3_len,
+			IPToUINT(&gw), IPToUINT(&ip), 5000, 6000, payload, sizeof(payload));
+		TEST_ASSERT(l3_len == 1400);
+
+		UCHAR eth_buf[1600];
+		UINT eth_len = 0;
+		WrapEthernetFrame(eth_buf, sizeof(eth_buf), &eth_len,
+			dst_mac, src_mac, MAC_PROTO_IPV4, l3_buf, l3_len);
+
+		TubeSendEx(v->TubeToIpc, eth_buf, eth_len, NULL, false);
+	}
+	/* Wake pump thread by writing 1 byte to DataPipe[1] (simulating PaPutPacket signal). */
+	ssize_t sig_wr = write(v->DataPipe[1], "x", 1);
+	TEST_ASSERT(sig_wr == 1 || (sig_wr < 0 && errno == EAGAIN));
+
+	/* Allow initial packets to saturate sv[1]'s RCVBUF and hit TunFd backpressure. */
+	SleepThread(40);
+
+	struct pollfd check_peer = { .fd = sv[1], .events = POLLIN, .revents = 0 };
+	TEST_ASSERT(poll(&check_peer, 1, 0) == 1 && (check_peer.revents & POLLIN));
+
+	/* Measure CPU utilization over 250ms while backpressured: must yield in poll(), not spin. */
+	struct rusage ru_before, ru_after;
+	TEST_ASSERT(getrusage(RUSAGE_SELF, &ru_before) == 0);
+	UINT64 wall_start = Tick64();
+	SleepThread(250);
+	UINT64 wall_elapsed = Tick64() - wall_start;
+	TEST_ASSERT(getrusage(RUSAGE_SELF, &ru_after) == 0);
+
+	UINT64 cpu_us = RusageTotalCpuMicros(&ru_after) - RusageTotalCpuMicros(&ru_before);
+	TEST_ASSERT(wall_elapsed >= 200);
+	TEST_ASSERT(cpu_us < 80000);
+
+	/* Drain sv[1] and verify all 32 packets arrive in order with intact 4-byte utun headers. */
+	UINT received = 0;
+	UINT64 drain_deadline = Tick64() + 3000;
+	while (received < total_pkts && Tick64() < drain_deadline)
+	{
+		struct pollfd pfd = { .fd = sv[1], .events = POLLIN, .revents = 0 };
+		int pr = poll(&pfd, 1, 100);
+		if (pr > 0 && (pfd.revents & POLLIN))
+		{
+			UCHAR rx[1600];
+			ssize_t rn = recv(sv[1], rx, sizeof(rx), MSG_DONTWAIT);
+			TEST_ASSERT(rn == (ssize_t)(4 + 1400));
+
+			uint32_t af_hdr = 0;
+			memcpy(&af_hdr, rx, 4);
+			TEST_ASSERT(af_hdr == htonl(AF_INET));
+
+			IPV4_HEADER *iph = (IPV4_HEADER *)(rx + 4);
+			TEST_ASSERT(IPV4_GET_VERSION(iph) == 4);
+			TEST_ASSERT(iph->Protocol == IP_PROTO_UDP);
+
+			uint32_t seq_be = 0;
+			memcpy(&seq_be, rx + 4 + sizeof(IPV4_HEADER) + sizeof(UDP_HEADER), sizeof(seq_be));
+			TEST_ASSERT(ntohl(seq_be) == received);
+			received++;
+		}
+	}
+	TEST_ASSERT(received == total_pkts);
+
+	VLanMacOSSetTunFd(v, -1);
+	TEST_ASSERT(close(sv[0]) == 0);
+	TEST_ASSERT(close(sv[1]) == 0);
+	VLanMacOSFree(v);
+
+	printf("TestTunFdWriteBackpressureNonSpinning: PASS (cpu_us=%llu over %llu ms)\n",
+		(unsigned long long)cpu_us, (unsigned long long)wall_elapsed);
+}
+
 int main(int argc, char **argv)
 {
 	MayaquaMinimalMode();
@@ -668,6 +941,8 @@ int main(int argc, char **argv)
 	TestIpv4UtunFramingAndMalformedDrops();
 	TestIpv6UtunFraming();
 	TestDhcpWaitForConfigAndTimeoutAndTunSwap();
+	TestDualStackDhcpAndIpv6RaStartup();
+	TestTunFdWriteBackpressureNonSpinning();
 
 	FreeCedar();
 	FreeMayaqua();
