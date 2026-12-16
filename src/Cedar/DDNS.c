@@ -80,6 +80,30 @@ void DCGetInternetSetting(DDNS_CLIENT *c, INTERNET_SETTING *t)
 	Copy(t, &c->InternetSetting, sizeof(INTERNET_SETTING));
 }
 
+// Register optional generic DDNS request/response extension hooks
+void DcSetExtensionHooks(DDNS_CLIENT *c, DDNS_PACK_HOOK req_hook, DDNS_RESP_HOOK resp_hook, void *param)
+{
+	// Validate arguments
+	if (c == NULL)
+	{
+		return;
+	}
+
+	if (c->Lock != NULL)
+	{
+		Lock(c->Lock);
+	}
+	{
+		c->ExtensionHooks.ReqHook = req_hook;
+		c->ExtensionHooks.RespHook = resp_hook;
+		c->ExtensionHooks.Param = param;
+	}
+	if (c->Lock != NULL)
+	{
+		Unlock(c->Lock);
+	}
+}
+
 // Changing the host name
 UINT DCChangeHostName(DDNS_CLIENT *c, char *hostname)
 {
@@ -425,6 +449,10 @@ UINT DCRegister(DDNS_CLIENT *c, bool ipv6, DDNS_REGISTER_PARAM *p, char *replace
 	UINT build = 0;
 	char add_header_name[64];
 	char add_header_value[64];
+	DDNS_PACK_HOOK req_hook = NULL;
+	DDNS_RESP_HOOK resp_hook = NULL;
+	void *req_hook_param = NULL;
+	void *resp_hook_param = NULL;
 	// Validate arguments
 	if (c == NULL)
 	{
@@ -546,6 +574,30 @@ UINT DCRegister(DDNS_CLIENT *c, bool ipv6, DDNS_REGISTER_PARAM *p, char *replace
 
 	ReplaceStr(url3, sizeof(url3), url3, ".servers", ".open.servers");
 
+	if (c->Lock != NULL)
+	{
+		Lock(c->Lock);
+	}
+	{
+		req_hook = c->ExtensionHooks.ReqHook;
+		req_hook_param = c->ExtensionHooks.Param;
+	}
+	if (c->Lock != NULL)
+	{
+		Unlock(c->Lock);
+	}
+
+	if (req_hook != NULL)
+	{
+		req_hook(c, ipv6, req, url3, sizeof(url3), req_hook_param);
+		url3[sizeof(url3) - 1] = '\0';
+		if (IsEmptyStr(url3))
+		{
+			FreePack(req);
+			return ERR_INTERNAL_ERROR;
+		}
+	}
+
 	cert_hash = StrToBin(DDNS_CERT_HASH);
 
 	Debug("WpcCall: %s\n", url3);
@@ -568,6 +620,9 @@ UINT DCRegister(DDNS_CLIENT *c, bool ipv6, DDNS_REGISTER_PARAM *p, char *replace
 	// Status update
 	Lock(c->Lock);
 	{
+		resp_hook = c->ExtensionHooks.RespHook;
+		resp_hook_param = c->ExtensionHooks.Param;
+
 		if (err == ERR_NO_ERROR)
 		{
 			char snat_t[MAX_SIZE];
@@ -622,6 +677,11 @@ UINT DCRegister(DDNS_CLIENT *c, bool ipv6, DDNS_REGISTER_PARAM *p, char *replace
 	if (IsEmptyStr(c->CurrentFqdn) == false)
 	{
 		SetCurrentDDnsFqdn(c->CurrentFqdn);
+	}
+
+	if (err == ERR_NO_ERROR && ret != NULL && resp_hook != NULL)
+	{
+		resp_hook(c, ret, resp_hook_param);
 	}
 
 

@@ -51,10 +51,28 @@ if(NOT TARGET unofficial-sodium::sodium)
 endif()
 find_package(ZLIB REQUIRED)
 
-# Platform defines matching SoftEther core on macOS
-add_definitions(-DUNIX -DOS_UNIX -DUNIX_BSD -DUNIX_MACOS -DBRIDGE_PCAP)
+# Platform & build-type defines matching SoftEther core (src/CMakeLists.txt) on macOS
+set(SE_MACOS_COMPILE_DEFS
+  UNIX
+  OS_UNIX
+  UNIX_BSD
+  UNIX_MACOS
+  BRIDGE_PCAP
+  _REENTRANT
+  REENTRANT
+  _THREAD_SAFE
+  _THREADSAFE
+  THREAD_SAFE
+  THREADSAFE
+  _FILE_OFFSET_BITS=64
+)
 if(CMAKE_SIZEOF_VOID_P EQUAL 8)
-  add_definitions(-DCPU_64)
+  list(APPEND SE_MACOS_COMPILE_DEFS CPU_64)
+endif()
+if(CMAKE_BUILD_TYPE STREQUAL "Debug")
+  list(APPEND SE_MACOS_COMPILE_DEFS _DEBUG DEBUG)
+else()
+  list(APPEND SE_MACOS_COMPILE_DEFS NDEBUG VPN_SPEED)
 endif()
 
 set(SE_MACOS_SUBPROJECT ON CACHE BOOL "Build SoftEther core for macOS subproject" FORCE)
@@ -67,6 +85,8 @@ enable_testing()
 add_executable(se_macos_smoke
   "${CMAKE_CURRENT_SOURCE_DIR}/Tests/se_macos_smoke.c"
 )
+
+target_compile_definitions(se_macos_smoke PRIVATE ${SE_MACOS_COMPILE_DEFS})
 
 target_include_directories(se_macos_smoke PRIVATE
   "${SE_REPO_ROOT}/src"
@@ -84,3 +104,26 @@ target_link_libraries(se_macos_smoke PRIVATE
 )
 
 add_test(NAME se_macos_smoke COMMAND se_macos_smoke)
+
+add_executable(test_core_hooks
+  "${CMAKE_CURRENT_SOURCE_DIR}/Tests/c_tests/test_core_hooks.c"
+)
+
+target_compile_definitions(test_core_hooks PRIVATE ${SE_MACOS_COMPILE_DEFS})
+
+target_include_directories(test_core_hooks PRIVATE
+  "${SE_REPO_ROOT}/src"
+  "${SE_REPO_ROOT}/src/Cedar"
+  "${SE_REPO_ROOT}/src/Mayaqua"
+  "${SE_REPO_ROOT}/src/libhamcore/include"
+)
+
+target_link_libraries(test_core_hooks PRIVATE
+  cedar
+  mayaqua
+  "-framework CoreFoundation"
+  "-framework SystemConfiguration"
+  "-framework Security"
+)
+
+add_test(NAME test_core_hooks COMMAND test_core_hooks)

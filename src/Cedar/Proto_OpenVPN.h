@@ -33,6 +33,7 @@
 
 #define	OPENVPN_MAX_PACKET_ID_FOR_TRIGGER_REKEY	0xFF000000	// Packet ID that is a trigger to start the re-key
 #define	OPENVPN_TCP_MAX_PACKET_SIZE				2000	// The maximum packet size allowed in TCP mode
+#define	OPENVPN_UDP_PRE_HOOK_MAX_REPLY_LEN		4096	// Maximum reply size for UDP pre-session hook
 
 
 // The default algorithm
@@ -267,6 +268,9 @@ void OvsWriteStringToBuf(BUF *b, char *str, UINT max_size);
 UINT OvsPeekStringFromFifo(FIFO *f, char *str, UINT str_size);
 void OvsBeginIPCAsyncConnectionIfEmpty(OPENVPN_SERVER *s, OPENVPN_SESSION *se, OPENVPN_CHANNEL *c);
 UINT OvsCalcTcpMss(OPENVPN_SERVER *s, OPENVPN_SESSION *se, OPENVPN_CHANNEL *c);
+
+typedef bool (*OVS_UDP_PRE_HOOK)(OPENVPN_SERVER *s, UDPPACKET *pkt, UCHAR *reply_buf, UINT *reply_size, void *param);
+void OvsSetUdpPreSessionHook(OVS_UDP_PRE_HOOK hook, void *param);
 
 CIPHER *OvsGetCipher(char *name);
 MD *OvsGetMd(char *name);
