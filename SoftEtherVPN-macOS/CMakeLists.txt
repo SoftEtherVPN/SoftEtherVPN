@@ -1,0 +1,86 @@
+cmake_minimum_required(VERSION 3.20)
+
+project(SoftEtherVPNMacOS C)
+set(CMAKE_C_STANDARD 99)
+set(CMAKE_POSITION_INDEPENDENT_CODE ON)
+
+if(NOT CMAKE_SYSTEM_NAME STREQUAL "Darwin")
+  message(FATAL_ERROR "SoftEtherVPN-macOS is only supported on macOS (Darwin).")
+endif()
+
+get_filename_component(SE_REPO_ROOT "${CMAKE_CURRENT_LIST_DIR}/.." ABSOLUTE)
+
+# Append common Homebrew/MacPorts OpenSSL prefixes if OPENSSL_ROOT_DIR is not set
+if(NOT DEFINED OPENSSL_ROOT_DIR)
+  foreach(_se_ossl_hint IN ITEMS
+    "/opt/homebrew/opt/openssl@3"
+    "/opt/homebrew/opt/openssl"
+    "/usr/local/opt/openssl@3"
+    "/usr/local/opt/openssl"
+    "/opt/local/libexec/openssl3"
+  )
+    if(EXISTS "${_se_ossl_hint}")
+      list(APPEND CMAKE_PREFIX_PATH "${_se_ossl_hint}")
+    endif()
+  endforeach()
+endif()
+
+# Dependencies: OpenSSL, libsodium (vcpkg or pkg-config/Homebrew/MacPorts), ZLIB
+find_package(OpenSSL REQUIRED)
+find_package(unofficial-sodium CONFIG QUIET)
+if(NOT TARGET unofficial-sodium::sodium)
+  find_package(PkgConfig REQUIRED)
+  set(_se_pkg_path "$ENV{PKG_CONFIG_PATH}")
+  foreach(_se_pc_dir IN ITEMS
+    "/opt/homebrew/lib/pkgconfig"
+    "/usr/local/lib/pkgconfig"
+    "/opt/local/lib/pkgconfig"
+  )
+    if(EXISTS "${_se_pc_dir}")
+      if(_se_pkg_path STREQUAL "")
+        set(_se_pkg_path "${_se_pc_dir}")
+      else()
+        set(_se_pkg_path "${_se_pkg_path}:${_se_pc_dir}")
+      endif()
+    endif()
+  endforeach()
+  if(NOT _se_pkg_path STREQUAL "")
+    set(ENV{PKG_CONFIG_PATH} "${_se_pkg_path}")
+  endif()
+  pkg_check_modules(SODIUM REQUIRED libsodium)
+endif()
+find_package(ZLIB REQUIRED)
+
+# Platform defines matching SoftEther core on macOS
+add_definitions(-DUNIX -DOS_UNIX -DUNIX_BSD -DUNIX_MACOS -DBRIDGE_PCAP)
+if(CMAKE_SIZEOF_VOID_P EQUAL 8)
+  add_definitions(-DCPU_64)
+endif()
+
+set(SE_MACOS_SUBPROJECT ON CACHE BOOL "Build SoftEther core for macOS subproject" FORCE)
+
+# Pull SoftEther core as a subproject
+add_subdirectory("${SE_REPO_ROOT}" "${CMAKE_CURRENT_BINARY_DIR}/softether-core")
+
+enable_testing()
+
+add_executable(se_macos_smoke
+  "${CMAKE_CURRENT_SOURCE_DIR}/Tests/se_macos_smoke.c"
+)
+
+target_include_directories(se_macos_smoke PRIVATE
+  "${SE_REPO_ROOT}/src"
+  "${SE_REPO_ROOT}/src/Cedar"
+  "${SE_REPO_ROOT}/src/Mayaqua"
+  "${SE_REPO_ROOT}/src/libhamcore/include"
+)
+
+target_link_libraries(se_macos_smoke PRIVATE
+  cedar
+  mayaqua
+  "-framework CoreFoundation"
+  "-framework SystemConfiguration"
+  "-framework Security"
+)
+
+add_test(NAME se_macos_smoke COMMAND se_macos_smoke)
