@@ -170,12 +170,17 @@ final class SoftEtherEngineTests: XCTestCase {
     func testPackAndKeychainAccountNaming() throws {
         let pack = SoftEtherPack()
         pack.addString("k", value: "v")
+        pack.addUniString("u", value: "São Paulo Relay")
+        pack.addUniString("u_empty", value: "")
         pack.addInt("i", value: 42)
         pack.addInt64("i64", value: 9876543210)
         pack.addBool("b", value: true)
         pack.addData("d", value: Data([1, 2, 3, 4]))
 
         XCTAssertEqual(pack.getString("k"), "v")
+        XCTAssertNil(pack.getString("u"))
+        XCTAssertEqual(pack.getUniString("u"), "São Paulo Relay")
+        XCTAssertEqual(pack.getUniString("u_empty"), "")
         XCTAssertEqual(pack.getInt("i"), 42)
         XCTAssertEqual(pack.getInt64("i64"), 9876543210)
         XCTAssertEqual(pack.getBool("b"), true)

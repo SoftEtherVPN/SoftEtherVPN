@@ -338,6 +338,15 @@ public final class SoftEtherPack {
     }
 
     @discardableResult
+    public func addUniString(_ name: String, value: String) -> Bool {
+        name.withCString { n in
+            value.withCString { v in
+                SeMacPackAddUniStr(raw, n, v)
+            }
+        }
+    }
+
+    @discardableResult
     public func addInt(_ name: String, value: UInt32) -> Bool {
         name.withCString { SeMacPackAddInt(raw, $0, value) }
     }
@@ -366,6 +375,16 @@ public final class SoftEtherPack {
         let ok = name.withCString { n in
             buf.withUnsafeMutableBufferPointer { dst in
                 SeMacPackGetStrEx(raw, n, index, dst.baseAddress, dst.count)
+            }
+        }
+        return ok ? String(cString: buf) : nil
+    }
+
+    public func getUniString(_ name: String) -> String? {
+        var buf = [CChar](repeating: 0, count: 8192)
+        let ok = name.withCString { n in
+            buf.withUnsafeMutableBufferPointer { dst in
+                SeMacPackGetUniStr(raw, n, dst.baseAddress, dst.count)
             }
         }
         return ok ? String(cString: buf) : nil

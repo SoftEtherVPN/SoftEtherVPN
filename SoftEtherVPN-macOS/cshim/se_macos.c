@@ -2689,6 +2689,34 @@ bool SeMacPackAddStr(SeMacPack *pack, const char *name, const char *value)
 	return PackAddStr(pack->pack, (char *)name, (char *)value) != NULL;
 }
 
+bool SeMacPackAddUniStr(SeMacPack *pack, const char *name, const char *utf8_value)
+{
+	UINT uni_bytes;
+	wchar_t *uni_buf;
+	bool ok;
+	if (pack == NULL || pack->pack == NULL || name == NULL || utf8_value == NULL)
+	{
+		return false;
+	}
+	uni_bytes = CalcUtf8ToUni((BYTE *)utf8_value, (UINT)strlen(utf8_value));
+	if (uni_bytes < sizeof(wchar_t))
+	{
+		uni_bytes = sizeof(wchar_t);
+	}
+	uni_buf = (wchar_t *)calloc(1, (size_t)uni_bytes + sizeof(wchar_t));
+	if (uni_buf == NULL)
+	{
+		return false;
+	}
+	if (utf8_value[0] != '\0')
+	{
+		Utf8ToUni(uni_buf, uni_bytes, (BYTE *)utf8_value, (UINT)strlen(utf8_value));
+	}
+	ok = PackAddUniStr(pack->pack, (char *)name, uni_buf) != NULL;
+	free(uni_buf);
+	return ok;
+}
+
 bool SeMacPackAddInt(SeMacPack *pack, const char *name, uint32_t value)
 {
 	if (pack == NULL || pack->pack == NULL || name == NULL)
@@ -2741,6 +2769,34 @@ bool SeMacPackGetStrEx(const SeMacPack *pack, const char *name, uint32_t index, 
 		return false;
 	}
 	return PackGetStrEx(pack->pack, (char *)name, out_buf, (UINT)out_buf_size, (UINT)index);
+}
+
+bool SeMacPackGetUniStr(const SeMacPack *pack, const char *name, char *out_utf8_buf, size_t out_utf8_buf_size)
+{
+	size_t wcap_chars = 8192;
+	wchar_t *wbuf;
+	bool ok;
+	if (pack == NULL || pack->pack == NULL || name == NULL || out_utf8_buf == NULL || out_utf8_buf_size == 0)
+	{
+		return false;
+	}
+	wbuf = (wchar_t *)calloc(wcap_chars, sizeof(wchar_t));
+	if (wbuf == NULL)
+	{
+		return false;
+	}
+	ok = PackGetUniStr(pack->pack, (char *)name, wbuf, (UINT)(wcap_chars * sizeof(wchar_t)));
+	if (!ok)
+	{
+		free(wbuf);
+		out_utf8_buf[0] = '\0';
+		return false;
+	}
+	out_utf8_buf[0] = '\0';
+	UniToUtf8((BYTE *)out_utf8_buf, (UINT)out_utf8_buf_size, wbuf);
+	out_utf8_buf[out_utf8_buf_size - 1] = '\0';
+	free(wbuf);
+	return true;
 }
 
 bool SeMacPackGetInt(const SeMacPack *pack, const char *name, uint32_t *out_value)
