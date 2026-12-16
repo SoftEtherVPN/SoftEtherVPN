@@ -105,20 +105,20 @@ target_link_libraries(se_macos_smoke PRIVATE
 
 add_test(NAME se_macos_smoke COMMAND se_macos_smoke)
 
-add_executable(test_core_hooks
-  "${CMAKE_CURRENT_SOURCE_DIR}/Tests/c_tests/test_core_hooks.c"
+add_executable(test_hooks
+  "${CMAKE_CURRENT_SOURCE_DIR}/Tests/c_tests/test_hooks.c"
 )
 
-target_compile_definitions(test_core_hooks PRIVATE ${SE_MACOS_COMPILE_DEFS})
+target_compile_definitions(test_hooks PRIVATE ${SE_MACOS_COMPILE_DEFS})
 
-target_include_directories(test_core_hooks PRIVATE
+target_include_directories(test_hooks PRIVATE
   "${SE_REPO_ROOT}/src"
   "${SE_REPO_ROOT}/src/Cedar"
   "${SE_REPO_ROOT}/src/Mayaqua"
   "${SE_REPO_ROOT}/src/libhamcore/include"
 )
 
-target_link_libraries(test_core_hooks PRIVATE
+target_link_libraries(test_hooks PRIVATE
   cedar
   mayaqua
   "-framework CoreFoundation"
@@ -126,4 +126,4 @@ target_link_libraries(test_core_hooks PRIVATE
   "-framework Security"
 )
 
-add_test(NAME test_core_hooks COMMAND test_core_hooks)
+add_test(NAME test_hooks COMMAND test_hooks)

@@ -716,6 +716,6 @@ int main(int argc, char **argv)
 
 	FreeCedar();
 	FreeMayaqua();
-	printf("test_core_hooks: ALL PASSED\n");
+	printf("test_hooks: ALL PASSED\n");
 	return 0;
 }
