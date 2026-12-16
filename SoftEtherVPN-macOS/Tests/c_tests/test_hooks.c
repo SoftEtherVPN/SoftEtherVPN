@@ -749,6 +749,25 @@ static void TestOvsUdpPreSessionHook(void)
 		TEST_ASSERT(ctx.calls == 16);
 		TEST_ASSERT(HASH_LIST_NUM(proto->Sessions) == 0);
 
+		/* Valid accepted 16-byte probe transfers reply ownership cleanly to UdpListener->SendPacketList */
+		Zero(&ctx, sizeof(ctx));
+		ctx.handle_packet = true;
+		memcpy(ctx.expected_req, opaque_16, 16);
+		for (UINT i = 0; i < 16; i++)
+		{
+			ctx.reply_bytes[i] = (UCHAR)(0x70 + i);
+		}
+		LIST *valid_list = NewListFast(NULL);
+		Add(valid_list, NewUdpPacket(&src_ip, 51000, &dst_ip, 1194, Clone(opaque_16, 16), 16));
+		ProtoHandleDatagrams(proto->UdpListener, valid_list);
+		for (UINT i = 0; i < LIST_NUM(valid_list); i++)
+		{
+			FreeUdpPacket(LIST_DATA(valid_list, i));
+		}
+		ReleaseList(valid_list);
+		TEST_ASSERT(ctx.calls == 1);
+		TEST_ASSERT(HASH_LIST_NUM(proto->Sessions) == 0);
+
 		OvsSetUdpPreSessionHook(NULL, NULL);
 		ProtoDelete(proto);
 		Free(p_cedar->Server);

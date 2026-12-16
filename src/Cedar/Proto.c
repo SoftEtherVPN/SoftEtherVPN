@@ -713,11 +713,15 @@ void ProtoHandleDatagrams(UDPLISTENER *listener, LIST *datagrams)
 				}
 				if (handled_pre && LIST_NUM(pre_replies) > 0)
 				{
+					/* UdpListenerSendPackets takes ownership of every queued UDPPACKET */
 					UdpListenerSendPackets(listener, pre_replies);
 				}
-				for (j = 0; j < LIST_NUM(pre_replies); ++j)
+				else
 				{
-					FreeUdpPacket(LIST_DATA(pre_replies, j));
+					for (j = 0; j < LIST_NUM(pre_replies); ++j)
+					{
+						FreeUdpPacket(LIST_DATA(pre_replies, j));
+					}
 				}
 				ReleaseList(pre_replies);
 				continue;
