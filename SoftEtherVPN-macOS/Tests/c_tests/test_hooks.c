@@ -7,6 +7,7 @@
 #include "Cedar/DDNS.h"
 #include "Cedar/Proto.h"
 #include "Cedar/Proto_OpenVPN.h"
+#include "Cedar/Server.h"
 #include "Cedar/Wpc.h"
 
 #include <arpa/inet.h>
@@ -505,7 +506,7 @@ typedef struct OVS_HOOK_CTX
 static bool TestOvsUdpPreHook(OPENVPN_SERVER *s, UDPPACKET *pkt, UCHAR *reply_buf, UINT *reply_size, void *param)
 {
 	OVS_HOOK_CTX *ctx = (OVS_HOOK_CTX *)param;
-	TEST_ASSERT(s != NULL);
+	(void)s; /* NULL when invoked pre-session from ProtoHandleDatagrams without allocating PROTO_SESSION */
 	TEST_ASSERT(pkt != NULL);
 	TEST_ASSERT(reply_buf != NULL);
 	TEST_ASSERT(reply_size != NULL);
@@ -583,7 +584,8 @@ static void TestOvsUdpPreSessionHook(void)
 	}
 
 	OvsSetUdpPreSessionHook(TestOvsUdpPreHook, &ctx);
-	TEST_ASSERT(OvsIsPacketForMe(PROTO_MODE_UDP, opaque_16, sizeof(opaque_16)) == true);
+	/* OvsIsPacketForMe must NOT accept arbitrary 16-byte spoofed probes into ProtoSessionNew */
+	TEST_ASSERT(OvsIsPacketForMe(PROTO_MODE_UDP, opaque_16, sizeof(opaque_16)) == false);
 
 	/* 3. Pre-session 16-byte UDP packet is intercepted before OvsFindOrCreateSession */
 	{
@@ -701,6 +703,58 @@ static void TestOvsUdpPreSessionHook(void)
 	FreeInterruptManager(im);
 	ProtoContainerDelete(container);
 	ReleaseCedar(cedar);
+
+	/* 9. ProtoHandleDatagrams rejects spoofed 16-byte floods with ZERO PROTO_SESSION allocations */
+	{
+		CEDAR *p_cedar = NewCedar(NULL, NULL);
+		PROTO *proto = NULL;
+		TEST_ASSERT(p_cedar != NULL);
+		p_cedar->Server = ZeroMalloc(sizeof(SERVER));
+		proto = ProtoNew(p_cedar);
+		TEST_ASSERT(proto != NULL);
+
+		/* Enable OpenVPN container */
+		for (UINT i = 0; i < LIST_NUM(proto->Containers); i++)
+		{
+			PROTO_CONTAINER *c = LIST_DATA(proto->Containers, i);
+			if (c != NULL && c->Name != NULL && strcmp(c->Name, "OpenVPN") == 0)
+			{
+				PROTO_OPTION *opt = NULL;
+				PROTO_OPTION key;
+				key.Name = PROTO_OPTION_TOGGLE_NAME;
+				opt = Search(c->Options, &key);
+				if (opt != NULL) opt->Bool = true;
+			}
+		}
+
+		Zero(&ctx, sizeof(ctx));
+		ctx.handle_packet = false;
+		OvsSetUdpPreSessionHook(TestOvsUdpPreHook, &ctx);
+
+		LIST *flood = NewListFast(NULL);
+		for (UINT i = 0; i < 16; i++)
+		{
+			UCHAR junk[16];
+			memset(junk, (int)(0xB0 + i), sizeof(junk));
+			junk[9] = 0xFF;
+			Add(flood, NewUdpPacket(&src_ip, (UINT)(50000 + i), &dst_ip, 1194, Clone(junk, 16), 16));
+		}
+		ProtoHandleDatagrams(proto->UdpListener, flood);
+		for (UINT i = 0; i < LIST_NUM(flood); i++)
+		{
+			FreeUdpPacket(LIST_DATA(flood, i));
+		}
+		ReleaseList(flood);
+
+		TEST_ASSERT(ctx.calls == 16);
+		TEST_ASSERT(HASH_LIST_NUM(proto->Sessions) == 0);
+
+		OvsSetUdpPreSessionHook(NULL, NULL);
+		ProtoDelete(proto);
+		Free(p_cedar->Server);
+		p_cedar->Server = NULL;
+		ReleaseCedar(p_cedar);
+	}
 
 	printf("TestOvsUdpPreSessionHook: PASS\n");
 }

@@ -56,6 +56,7 @@ public struct SoftEtherClientConfig: Equatable, Sendable {
     public var useCompress: Bool
     public var maxConnections: UInt32
     public var disableUdpAccel: Bool
+    public var enableIPv6: Bool
     public var tunFd: Int32
     public var dhcpTimeoutMs: UInt32
 
@@ -75,6 +76,7 @@ public struct SoftEtherClientConfig: Equatable, Sendable {
         useCompress: Bool = false,
         maxConnections: UInt32 = 1,
         disableUdpAccel: Bool = true,
+        enableIPv6: Bool = false,
         tunFd: Int32 = -1,
         dhcpTimeoutMs: UInt32 = 15000
     ) {
@@ -93,6 +95,7 @@ public struct SoftEtherClientConfig: Equatable, Sendable {
         self.useCompress = useCompress
         self.maxConnections = maxConnections
         self.disableUdpAccel = disableUdpAccel
+        self.enableIPv6 = enableIPv6
         self.tunFd = tunFd
         self.dhcpTimeoutMs = dhcpTimeoutMs
     }
@@ -466,6 +469,7 @@ public final class SoftEtherEngine: ObservableObject, @unchecked Sendable {
     @Published public private(set) var activeMode: EngineMode = .idle
 
     private let lock = NSLock()
+    private var currentModeLocked: EngineMode = .idle
     private var ddnsBoxPtr: UnsafeMutableRawPointer?
     private var ovpnBoxPtr: UnsafeMutableRawPointer?
 
@@ -498,15 +502,11 @@ public final class SoftEtherEngine: ObservableObject, @unchecked Sendable {
         if SeMacIsInitialized() {
             SeMacFree()
         }
-        DispatchQueue.main.async {
-            self.activeMode = .idle
-        }
-        if Thread.isMainThread {
-            self.activeMode = .idle
-        }
+        setModeLocked(.idle)
     }
 
     private func setModeLocked(_ mode: EngineMode) {
+        currentModeLocked = mode
         if Thread.isMainThread {
             self.activeMode = mode
         } else {
@@ -533,7 +533,7 @@ public final class SoftEtherEngine: ObservableObject, @unchecked Sendable {
         lock.lock()
         defer { lock.unlock() }
         guard SeMacIsInitialized() else { throw EngineError.notInitialized }
-        if activeMode == .server {
+        if currentModeLocked == .server {
             throw EngineError.modeConflict
         }
         guard !config.host.isEmpty, config.port > 0, !config.hub.isEmpty else {
@@ -567,6 +567,7 @@ public final class SoftEtherEngine: ObservableObject, @unchecked Sendable {
         cCfg.use_compress = config.useCompress
         cCfg.max_connections = config.maxConnections
         cCfg.disable_udp_accel = config.disableUdpAccel
+        cCfg.enable_ipv6 = config.enableIPv6
         cCfg.tun_fd = config.tunFd
         cCfg.dhcp_timeout_ms = config.dhcpTimeoutMs
 
@@ -586,7 +587,6 @@ public final class SoftEtherEngine: ObservableObject, @unchecked Sendable {
             let code = SeMacGetLastError(nil, 0)
             throw EngineError.coreFailure(code: code, message: msg)
         }
-        activeMode = .client
         setModeLocked(.client)
     }
 
@@ -594,8 +594,7 @@ public final class SoftEtherEngine: ObservableObject, @unchecked Sendable {
         lock.lock()
         defer { lock.unlock() }
         SeMacClientStop()
-        if activeMode == .client {
-            activeMode = .idle
+        if currentModeLocked == .client {
             setModeLocked(.idle)
         }
     }
@@ -642,7 +641,7 @@ public final class SoftEtherEngine: ObservableObject, @unchecked Sendable {
         lock.lock()
         defer { lock.unlock() }
         guard SeMacIsInitialized() else { throw EngineError.notInitialized }
-        if activeMode == .client {
+        if currentModeLocked == .client {
             throw EngineError.modeConflict
         }
         let ok = listenIP.withCString { ptr in
@@ -651,7 +650,6 @@ public final class SoftEtherEngine: ObservableObject, @unchecked Sendable {
         guard ok else {
             throw currentCoreError()
         }
-        activeMode = .server
         setModeLocked(.server)
     }
 
@@ -660,8 +658,7 @@ public final class SoftEtherEngine: ObservableObject, @unchecked Sendable {
         defer { lock.unlock() }
         clearHookBoxesLocked()
         SeMacServerStop()
-        if activeMode == .server {
-            activeMode = .idle
+        if currentModeLocked == .server {
             setModeLocked(.idle)
         }
     }
@@ -685,6 +682,11 @@ public final class SoftEtherEngine: ObservableObject, @unchecked Sendable {
 
     public func setHubOnline(name: String, online: Bool) throws {
         let ok = name.withCString { SeMacServerSetHubOnline($0, online) }
+        guard ok else { throw currentCoreError() }
+    }
+
+    public func setHubLog(hub: String, saveSecurityLog: Bool, savePacketLog: Bool) throws {
+        let ok = hub.withCString { SeMacServerSetHubLog($0, saveSecurityLog, savePacketLog) }
         guard ok else { throw currentCoreError() }
     }
 
@@ -763,10 +765,46 @@ public final class SoftEtherEngine: ObservableObject, @unchecked Sendable {
         guard ok else { throw currentCoreError() }
     }
 
-    public func setIpsec(l2tpRaw: Bool, l2tpIpsec: Bool, etherIpIpsec: Bool = false, psk: String, defaultHub: String) throws {
+    public func setIpsec(
+        l2tpRaw: Bool,
+        l2tpIpsec: Bool,
+        etherIpIpsec: Bool = false,
+        psk: String,
+        defaultHub: String,
+        localIkePort: UInt16 = 0,
+        localNattPort: UInt16 = 0
+    ) throws {
+        if localIkePort > 0 || localNattPort > 0 {
+            guard SeMacServerSetIpsecPorts(localIkePort, localNattPort) else {
+                throw currentCoreError()
+            }
+        }
         let ok = psk.withCString { p in
             defaultHub.withCString { h in
                 SeMacServerSetIpsec(l2tpRaw, l2tpIpsec, etherIpIpsec, p, h)
+            }
+        }
+        guard ok else { throw currentCoreError() }
+    }
+
+    public func setDdnsEnabled(_ enabled: Bool) throws {
+        guard SeMacServerSetDdnsEnabled(enabled) else { throw currentCoreError() }
+    }
+
+    public func restoreDdnsKey(_ keyData: Data) throws {
+        guard keyData.count == Int(SE_MAC_SHA1_SIZE) else {
+            throw EngineError.invalidArgument
+        }
+        let ok = keyData.withUnsafeBytes { raw in
+            SeMacServerRestoreDdnsKey(raw.bindMemory(to: UInt8.self).baseAddress, keyData.count)
+        }
+        guard ok else { throw currentCoreError() }
+    }
+
+    public func setServerCertAndKey(certPem: String, keyPem: String) throws {
+        let ok = certPem.withCString { c in
+            keyPem.withCString { k in
+                SeMacServerSetCertAndKey(c, k)
             }
         }
         guard ok else { throw currentCoreError() }

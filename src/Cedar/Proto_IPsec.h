@@ -77,6 +77,8 @@ struct IPSEC_SERVER
 	bool Check_LastEnabledStatus;
 	bool HostIPAddressListChanged;
 	bool OsServiceStoped;
+	UINT CustomIsakmpPort;
+	UINT CustomEspUdpPort;
 };
 
 
@@ -85,6 +87,7 @@ IPSEC_SERVER *NewIPsecServer(CEDAR *cedar);
 void FreeIPsecServer(IPSEC_SERVER *s);
 void IPsecServerUdpPacketRecvProc(UDPLISTENER *u, LIST *packet_list);
 void IPsecServerSetServices(IPSEC_SERVER *s, IPSEC_SERVICES *sl);
+void IPsecServerSetCustomUdpPorts(IPSEC_SERVER *s, UINT isakmp_port, UINT esp_udp_port);
 void IPsecNormalizeServiceSetting(IPSEC_SERVER *s);
 void IPsecServerGetServices(IPSEC_SERVER *s, IPSEC_SERVICES *sl);
 void IPsecProcPacket(IPSEC_SERVER *s, UDPPACKET *p);

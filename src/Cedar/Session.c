@@ -2021,6 +2021,7 @@ SESSION *NewClientSessionEx(CEDAR *cedar, CLIENT_OPTION *option, CLIENT_AUTH *au
 			if (auth->CheckCertProc != NULL && auth->CheckCertProc != CiCheckCertProc)
 			{
 				s->SslOption->PromptOnVerifyFail = true;
+				s->SslOption->ForceCheckCert = true;
 			}
 #endif
 			s->SslOption->AddDefaultCA = account->AddDefaultCA;

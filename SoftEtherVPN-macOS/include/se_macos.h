@@ -1,3 +1,8 @@
+/*
+ * Copyright (c) 2026 SoftEtherVPN Project.
+ * Licensed under the Apache License, Version 2.0.
+ */
+
 #ifndef SE_MACOS_H
 #define SE_MACOS_H
 
@@ -52,6 +57,7 @@ typedef struct SeMacClientConfig {
 	bool use_compress;
 	uint32_t max_connections;
 	bool disable_udp_accel;
+	bool enable_ipv6;
 	int32_t tun_fd;
 	uint32_t dhcp_timeout_ms;
 } SeMacClientConfig;
@@ -172,6 +178,7 @@ bool SeMacServerSetDdnsEnabled(bool enable);
 bool SeMacServerGetServerCertSha1(uint8_t out_sha1[SE_MAC_SHA1_SIZE]);
 bool SeMacServerEnsureHub(const char *hub_name, const char *admin_password, uint32_t max_sessions, bool no_enum, bool online);
 bool SeMacServerSetHubOnline(const char *hub_name, bool online);
+bool SeMacServerSetHubLog(const char *hub_name, bool save_security_log, bool save_packet_log);
 bool SeMacServerEnsureUser(const char *hub_name, const char *username, const char *password);
 bool SeMacServerReplaceAcls(const char *hub_name, const SeMacAclRule *rules, size_t count);
 bool SeMacServerGetAclCount(const char *hub_name, size_t *out_count);
@@ -179,6 +186,9 @@ bool SeMacServerEnableSecureNat(const char *hub_name, const SeMacSecureNatConfig
 bool SeMacServerSetListener(uint16_t port, bool enabled);
 bool SeMacServerSetOpenVpn(bool enable_openvpn, bool enable_sstp, const uint16_t *udp_ports, size_t udp_port_count);
 bool SeMacServerSetIpsec(bool l2tp_raw, bool l2tp_ipsec, bool etherip_ipsec, const char *psk, const char *default_hub);
+bool SeMacServerSetIpsecPorts(uint16_t local_ike_port, uint16_t local_natt_port);
+bool SeMacServerRestoreDdnsKey(const uint8_t *key_data, size_t key_len);
+bool SeMacServerSetCertAndKey(const char *cert_pem, const char *key_pem);
 bool SeMacServerGetStats(const char *hub_name, SeMacServerStats *out_stats);
 bool SeMacServerEnumSessions(const char *hub_name, SeMacSessionInfo *out_items, size_t capacity, size_t *out_count);
 bool SeMacServerSetDnsProxyVgsHostname(const char *hostname);

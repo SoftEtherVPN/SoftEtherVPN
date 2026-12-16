@@ -18,7 +18,7 @@ extern "C" {
 #define SE_HELPER_IPC_MAGIC           0x53454D48U /* "SEMH" */
 #define SE_HELPER_IPC_VERSION         1U
 #define SE_HELPER_DEFAULT_SOCKET_PATH "/var/run/org.softether.macos.helper.sock"
-#define SE_HELPER_PF_ANCHOR           "com.softether.relay"
+#define SE_HELPER_PF_ANCHOR           "com.apple/softether.relay"
 #define SE_HELPER_DNS_SERVICE_KEY     "State:/Network/Service/com.softether.macos.vpn/DNS"
 #define SE_HELPER_MAX_PAYLOAD         4096U
 
@@ -71,7 +71,12 @@ typedef struct SeHelperRouteConfig {
 	char dns2_ipv4[46];
 	uint32_t mtu;
 	uint8_t set_default_route;
-	uint8_t reserved[3];
+	uint8_t has_ipv6;
+	uint8_t ipv6_prefix_len;
+	uint8_t reserved;
+	char local_ipv6[64];
+	char gateway_ipv6[64];
+	char dns_ipv6[64];
 } SeHelperRouteConfig;
 
 typedef struct SeHelperPortForwardRequest {

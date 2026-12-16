@@ -12,6 +12,7 @@
 #include <net/if.h>
 #include <net/if_utun.h>
 #include <netinet/in.h>
+#include <poll.h>
 #include <signal.h>
 #include <spawn.h>
 #include <stdio.h>
@@ -22,6 +23,7 @@
 #include <sys/socket.h>
 #include <sys/stat.h>
 #include <sys/sys_domain.h>
+#include <sys/time.h>
 #include <sys/ucred.h>
 #include <sys/un.h>
 #include <sys/wait.h>
@@ -31,6 +33,7 @@ typedef struct SeHelperActiveRouteState {
 	bool active;
 	bool has_host_route;
 	bool has_default_routes;
+	bool has_ipv6_default_routes;
 	bool has_dns_override;
 	char ifname[16];
 	char vpn_server_ipv4[46];
@@ -39,6 +42,10 @@ typedef struct SeHelperActiveRouteState {
 
 static SeHelperActiveRouteState g_route_state = {0};
 static bool g_pf_anchor_active = false;
+static char g_pf_enable_token[64] = {0};
+static pid_t g_route_owner_pid = -1;
+static pid_t g_pf_owner_pid = -1;
+static pid_t g_current_client_pid = -1;
 static volatile sig_atomic_t g_stop_requested = 0;
 
 static bool se_str_is_terminated(const char *s, size_t max_buf_len)
@@ -110,12 +117,37 @@ static bool se_is_valid_unicast_remote_ipv4(uint32_t ip_host_order)
 	{
 		return false;
 	}
-	/* Reject 0/8, loopback 127/8 unless explicitly needed, multicast >= 224/4 */
-	if (first == 0U || first >= 224U)
+	/* Reject 0/8, loopback 127/8, multicast >= 224/4 */
+	if (first == 0U || first == 127U || first >= 224U)
 	{
 		return false;
 	}
 	return true;
+}
+
+static bool se_parse_strict_ipv6(const char *str)
+{
+	struct in6_addr addr6;
+	size_t i, len;
+
+	if (str == NULL)
+	{
+		return false;
+	}
+	len = strlen(str);
+	if (len < 2 || len >= 64)
+	{
+		return false;
+	}
+	for (i = 0; i < len; i++)
+	{
+		unsigned char c = (unsigned char)str[i];
+		if (!isxdigit(c) && c != ':' && c != '.')
+		{
+			return false;
+		}
+	}
+	return inet_pton(AF_INET6, str, &addr6) == 1;
 }
 
 bool SeHelperValidateIfName(const char *ifname, bool require_utun)
@@ -229,17 +261,36 @@ bool SeHelperValidateIpRoute(const SeHelperRouteConfig *cfg)
 	{
 		return false;
 	}
+	if (!se_str_is_terminated(cfg->local_ipv6, sizeof(cfg->local_ipv6)) ||
+		!se_str_is_terminated(cfg->gateway_ipv6, sizeof(cfg->gateway_ipv6)) ||
+		!se_str_is_terminated(cfg->dns_ipv6, sizeof(cfg->dns_ipv6)))
+	{
+		return false;
+	}
+	if (cfg->has_ipv6)
+	{
+		if (!se_parse_strict_ipv6(cfg->local_ipv6) ||
+			cfg->ipv6_prefix_len == 0U || cfg->ipv6_prefix_len > 128U)
+		{
+			return false;
+		}
+		if (cfg->gateway_ipv6[0] != '\0' && !se_parse_strict_ipv6(cfg->gateway_ipv6))
+		{
+			return false;
+		}
+		if (cfg->dns_ipv6[0] != '\0' && !se_parse_strict_ipv6(cfg->dns_ipv6))
+		{
+			return false;
+		}
+	}
 	return true;
 }
 
 bool SeHelperValidateSingleForwardRule(const char *ext_ifname, uint32_t proto, uint16_t ext_port, uint16_t local_port)
 {
-	if (ext_ifname != NULL && ext_ifname[0] != '\0')
+	if (ext_ifname == NULL || !SeHelperValidateIfName(ext_ifname, false))
 	{
-		if (!SeHelperValidateIfName(ext_ifname, false))
-		{
-			return false;
-		}
+		return false;
 	}
 	if (local_port < 1024U)
 	{
@@ -266,7 +317,7 @@ bool SeHelperValidatePortForward(const SeHelperPortForwardRequest *req)
 	{
 		return false;
 	}
-	if (req->ext_ifname[0] != '\0' && !SeHelperValidateIfName(req->ext_ifname, false))
+	if (!SeHelperValidateIfName(req->ext_ifname, false))
 	{
 		return false;
 	}
@@ -295,7 +346,6 @@ bool SeHelperValidatePortForward(const SeHelperPortForwardRequest *req)
 
 bool SeHelperFormatPfAnchorRules(const SeHelperPortForwardRequest *req, char *out_buf, size_t out_buf_size)
 {
-	char scope[32];
 	size_t used = 0;
 	int n;
 
@@ -305,24 +355,11 @@ bool SeHelperFormatPfAnchorRules(const SeHelperPortForwardRequest *req, char *ou
 	}
 	out_buf[0] = '\0';
 
-	if (req->ext_ifname[0] != '\0')
-	{
-		n = snprintf(scope, sizeof(scope), "on %s ", req->ext_ifname);
-		if (n <= 0 || (size_t)n >= sizeof(scope))
-		{
-			return false;
-		}
-	}
-	else
-	{
-		scope[0] = '\0';
-	}
-
 	if (req->enable_tcp_443)
 	{
 		n = snprintf(out_buf + used, out_buf_size - used,
-			"rdr pass %sproto tcp from any to any port 443 -> 127.0.0.1 port %u\n",
-			scope, (unsigned int)req->local_tcp_port);
+			"rdr pass on %s inet proto tcp from any to (%s) port 443 -> 127.0.0.1 port %u\n",
+			req->ext_ifname, req->ext_ifname, (unsigned int)req->local_tcp_port);
 		if (n <= 0 || (size_t)n >= out_buf_size - used)
 		{
 			out_buf[0] = '\0';
@@ -334,10 +371,10 @@ bool SeHelperFormatPfAnchorRules(const SeHelperPortForwardRequest *req, char *ou
 	if (req->enable_ipsec_udp)
 	{
 		n = snprintf(out_buf + used, out_buf_size - used,
-			"rdr pass %sproto udp from any to any port 500 -> 127.0.0.1 port %u\n"
-			"rdr pass %sproto udp from any to any port 4500 -> 127.0.0.1 port %u\n",
-			scope, (unsigned int)req->local_ike_port,
-			scope, (unsigned int)req->local_natt_port);
+			"rdr pass on %s inet proto udp from any to (%s) port 500 -> 127.0.0.1 port %u\n"
+			"rdr pass on %s inet proto udp from any to (%s) port 4500 -> 127.0.0.1 port %u\n",
+			req->ext_ifname, req->ext_ifname, (unsigned int)req->local_ike_port,
+			req->ext_ifname, req->ext_ifname, (unsigned int)req->local_natt_port);
 		if (n <= 0 || (size_t)n >= out_buf_size - used)
 		{
 			out_buf[0] = '\0';
@@ -605,6 +642,7 @@ static bool se_spawn_tool(const char *abs_path, char *const argv[], const char *
 	if (stdout_buf != NULL && stdout_cap > 0)
 	{
 		posix_spawn_file_actions_adddup2(&actions, out_pipe[1], STDOUT_FILENO);
+		posix_spawn_file_actions_adddup2(&actions, out_pipe[1], STDERR_FILENO);
 		posix_spawn_file_actions_addclose(&actions, out_pipe[0]);
 		posix_spawn_file_actions_addclose(&actions, out_pipe[1]);
 	}
@@ -763,6 +801,13 @@ static bool se_clear_routes_internal(bool dry_run)
 			(void)se_spawn_tool("/sbin/route", r1, NULL, NULL, 0);
 			(void)se_spawn_tool("/sbin/route", r2, NULL, NULL, 0);
 		}
+		if (g_route_state.has_ipv6_default_routes)
+		{
+			char *const r6a[] = {"/sbin/route", "-n", "delete", "-inet6", "::/1", NULL};
+			char *const r6b[] = {"/sbin/route", "-n", "delete", "-inet6", "8000::/1", NULL};
+			(void)se_spawn_tool("/sbin/route", r6a, NULL, NULL, 0);
+			(void)se_spawn_tool("/sbin/route", r6b, NULL, NULL, 0);
+		}
 		if (g_route_state.has_host_route && g_route_state.vpn_server_ipv4[0] != '\0')
 		{
 			char *const rh[] = {"/sbin/route", "-n", "delete", "-host", g_route_state.vpn_server_ipv4, NULL};
@@ -777,6 +822,7 @@ static bool se_clear_routes_internal(bool dry_run)
 		}
 	}
 	memset(&g_route_state, 0, sizeof(g_route_state));
+	g_route_owner_pid = -1;
 	return true;
 }
 
@@ -819,8 +865,25 @@ static bool se_apply_routes_internal(const SeHelperRouteConfig *cfg, bool dry_ru
 
 	memset(&g_route_state, 0, sizeof(g_route_state));
 	g_route_state.active = true;
+	g_route_owner_pid = g_current_client_pid;
 	snprintf(g_route_state.ifname, sizeof(g_route_state.ifname), "%s", cfg->ifname);
 	snprintf(g_route_state.vpn_server_ipv4, sizeof(g_route_state.vpn_server_ipv4), "%s", cfg->vpn_server_ipv4);
+
+	if (cfg->has_ipv6 && cfg->local_ipv6[0] != '\0')
+	{
+		char prefix_str[16];
+		snprintf(prefix_str, sizeof(prefix_str), "%u", (unsigned int)cfg->ipv6_prefix_len);
+		char *const if6_argv[] = {
+			"/sbin/ifconfig",
+			(char *)cfg->ifname,
+			"inet6",
+			(char *)cfg->local_ipv6,
+			"prefixlen",
+			prefix_str,
+			NULL
+		};
+		(void)se_spawn_tool("/sbin/ifconfig", if6_argv, NULL, NULL, 0);
+	}
 
 	if (cfg->set_default_route)
 	{
@@ -848,24 +911,47 @@ static bool se_apply_routes_internal(const SeHelperRouteConfig *cfg, bool dry_ru
 			}
 			g_route_state.has_default_routes = true;
 		}
+
+		if (cfg->has_ipv6 && cfg->local_ipv6[0] != '\0')
+		{
+			char *const r6a[] = {"/sbin/route", "-n", "add", "-inet6", "::/1", "-interface", (char *)cfg->ifname, NULL};
+			char *const r6b[] = {"/sbin/route", "-n", "add", "-inet6", "8000::/1", "-interface", (char *)cfg->ifname, NULL};
+			if (se_spawn_tool("/sbin/route", r6a, NULL, NULL, 0) &&
+				se_spawn_tool("/sbin/route", r6b, NULL, NULL, 0))
+			{
+				g_route_state.has_ipv6_default_routes = true;
+			}
+		}
 	}
 
-	if (cfg->dns1_ipv4[0] != '\0')
+	if (cfg->dns1_ipv4[0] != '\0' || (cfg->has_ipv6 && cfg->dns_ipv6[0] != '\0'))
 	{
 		char scutil_cmd[512];
 		char *const sc_argv[] = {"/usr/sbin/scutil", NULL};
-		if (cfg->dns2_ipv4[0] != '\0')
+		char dns_list[256] = {0};
+		size_t used = 0;
+
+		if (cfg->dns1_ipv4[0] != '\0')
 		{
-			snprintf(scutil_cmd, sizeof(scutil_cmd),
-				"d.init\nd.add ServerAddresses * %s %s\nset %s\nquit\n",
-				cfg->dns1_ipv4, cfg->dns2_ipv4, SE_HELPER_DNS_SERVICE_KEY);
+			used += (size_t)snprintf(dns_list + used, sizeof(dns_list) - used, " %s", cfg->dns1_ipv4);
 		}
-		else
+		if (cfg->dns2_ipv4[0] != '\0' && used < sizeof(dns_list))
 		{
-			snprintf(scutil_cmd, sizeof(scutil_cmd),
-				"d.init\nd.add ServerAddresses * %s\nset %s\nquit\n",
-				cfg->dns1_ipv4, SE_HELPER_DNS_SERVICE_KEY);
+			used += (size_t)snprintf(dns_list + used, sizeof(dns_list) - used, " %s", cfg->dns2_ipv4);
 		}
+		if (cfg->has_ipv6 && cfg->dns_ipv6[0] != '\0' && used < sizeof(dns_list))
+		{
+			used += (size_t)snprintf(dns_list + used, sizeof(dns_list) - used, " %s", cfg->dns_ipv6);
+		}
+
+		snprintf(scutil_cmd, sizeof(scutil_cmd),
+			"d.init\n"
+			"d.add ServerAddresses *%s\n"
+			"d.add SupplementalMatchDomains * \"\"\n"
+			"d.add SupplementalMatchOrders * 1\n"
+			"set %s\n"
+			"quit\n",
+			dns_list, SE_HELPER_DNS_SERVICE_KEY);
 		if (se_spawn_tool("/usr/sbin/scutil", sc_argv, scutil_cmd, NULL, 0))
 		{
 			g_route_state.has_dns_override = true;
@@ -881,8 +967,15 @@ static bool se_disable_port_fwd_internal(bool dry_run)
 	{
 		char *const pf_flush[] = {"/sbin/pfctl", "-a", SE_HELPER_PF_ANCHOR, "-F", "all", NULL};
 		(void)se_spawn_tool("/sbin/pfctl", pf_flush, NULL, NULL, 0);
+		if (g_pf_enable_token[0] != '\0')
+		{
+			char *const pf_release[] = {"/sbin/pfctl", "-X", g_pf_enable_token, NULL};
+			(void)se_spawn_tool("/sbin/pfctl", pf_release, NULL, NULL, 0);
+			g_pf_enable_token[0] = '\0';
+		}
 	}
 	g_pf_anchor_active = false;
+	g_pf_owner_pid = -1;
 	return true;
 }
 
@@ -901,14 +994,32 @@ static bool se_enable_port_fwd_internal(const SeHelperPortForwardRequest *req, b
 
 	{
 		char *const pf_load[] = {"/sbin/pfctl", "-a", SE_HELPER_PF_ANCHOR, "-f", "-", NULL};
-		char *const pf_enable[] = {"/sbin/pfctl", "-e", NULL};
+		char *const pf_enable[] = {"/sbin/pfctl", "-E", NULL};
+		char pf_out[512] = {0};
+
 		if (!se_spawn_tool("/sbin/pfctl", pf_load, rules, NULL, 0))
 		{
 			return false;
 		}
-		/* pfctl -e exits non-zero if pf is already enabled; treat load success as primary */
-		(void)se_spawn_tool("/sbin/pfctl", pf_enable, NULL, NULL, 0);
+		if (g_pf_enable_token[0] == '\0' &&
+			se_spawn_tool("/sbin/pfctl", pf_enable, NULL, pf_out, sizeof(pf_out)))
+		{
+			const char *tok = strstr(pf_out, "Token :");
+			if (tok != NULL)
+			{
+				tok += 7;
+				while (*tok == ' ' || *tok == '\t') tok++;
+				size_t i = 0;
+				while (isdigit((unsigned char)tok[i]) && i + 1 < sizeof(g_pf_enable_token))
+				{
+					g_pf_enable_token[i] = tok[i];
+					i++;
+				}
+				g_pf_enable_token[i] = '\0';
+			}
+		}
 		g_pf_anchor_active = true;
+		g_pf_owner_pid = g_current_client_pid;
 	}
 	return true;
 }
@@ -1141,14 +1252,24 @@ int main(int argc, char **argv)
 		return 1;
 	}
 
-	if (chown(socket_path, allowed_uid, (gid_t)-1) == 0)
+	if (allowed_uid_explicit)
 	{
-		/* Restrict filesystem connect access to the authorized UID (root bypasses) */
-		(void)chmod(socket_path, 0600);
+		if (chown(socket_path, allowed_uid, (gid_t)-1) == 0)
+		{
+			(void)chmod(socket_path, 0600);
+		}
+		else
+		{
+			(void)chmod(socket_path, 0600);
+		}
 	}
 	else
 	{
-		(void)chmod(socket_path, 0600);
+		/*
+		 * LaunchDaemon starts before console login when /dev/console is still root (0).
+		 * Allow filesystem connect and enforce live console UID via LOCAL_PEERCRED in accept().
+		 */
+		(void)chmod(socket_path, 0666);
 	}
 
 	if (listen(srv_fd, 8) != 0)
@@ -1161,9 +1282,42 @@ int main(int argc, char **argv)
 
 	while (!g_stop_requested)
 	{
+		struct pollfd pfd;
+		int poll_rc;
+		int timeout_ms = (g_route_state.active || g_pf_anchor_active) ? 1000 : -1;
+
+		pfd.fd = srv_fd;
+		pfd.events = POLLIN;
+		pfd.revents = 0;
+		poll_rc = poll(&pfd, 1, timeout_ms);
+		if (poll_rc == 0)
+		{
+			if (g_route_state.active && g_route_owner_pid > 0 &&
+				kill(g_route_owner_pid, 0) != 0 && errno == ESRCH)
+			{
+				(void)se_clear_routes_internal(false);
+			}
+			if (g_pf_anchor_active && g_pf_owner_pid > 0 &&
+				kill(g_pf_owner_pid, 0) != 0 && errno == ESRCH)
+			{
+				(void)se_disable_port_fwd_internal(false);
+			}
+			continue;
+		}
+		if (poll_rc < 0)
+		{
+			if (errno == EINTR)
+			{
+				continue;
+			}
+			break;
+		}
+
 		int client_fd = accept(srv_fd, NULL, NULL);
 		struct xucred peer;
 		socklen_t peer_len = sizeof(peer);
+		pid_t peer_pid = -1;
+		socklen_t pid_len = sizeof(peer_pid);
 		uid_t effective_allowed = allowed_uid_explicit ? allowed_uid : se_detect_console_uid();
 
 		if (client_fd < 0)
@@ -1184,9 +1338,27 @@ int main(int argc, char **argv)
 			continue;
 		}
 
+		if (getsockopt(client_fd, SOL_LOCAL, LOCAL_PEERPID, &peer_pid, &pid_len) == 0 && peer_pid > 0)
+		{
+			g_current_client_pid = peer_pid;
+		}
+		else
+		{
+			g_current_client_pid = -1;
+		}
+
+		{
+			struct timeval tv;
+			tv.tv_sec = 5;
+			tv.tv_usec = 0;
+			(void)setsockopt(client_fd, SOL_SOCKET, SO_RCVTIMEO, &tv, sizeof(tv));
+			(void)setsockopt(client_fd, SOL_SOCKET, SO_SNDTIMEO, &tv, sizeof(tv));
+		}
+
 		while (!g_stop_requested && SeHelperProcessOneClientRequest(client_fd, peer.cr_uid, false))
 		{
 		}
+		g_current_client_pid = -1;
 		close(client_fd);
 	}
 

@@ -79,7 +79,12 @@ public final class HelperClient: @unchecked Sendable {
         dns1IPv4: String = "",
         dns2IPv4: String = "",
         mtu: UInt32 = 1500,
-        setDefaultRoute: Bool = true
+        setDefaultRoute: Bool = true,
+        hasIPv6: Bool = false,
+        localIPv6: String = "",
+        ipv6PrefixLen: UInt8 = 64,
+        gatewayIPv6: String = "",
+        dnsIPv6: String = ""
     ) throws {
         var cfg = SeHelperRouteConfig()
         copyField(ifname, into: &cfg.ifname)
@@ -91,6 +96,11 @@ public final class HelperClient: @unchecked Sendable {
         copyField(dns2IPv4, into: &cfg.dns2_ipv4)
         cfg.mtu = mtu
         cfg.set_default_route = setDefaultRoute ? 1 : 0
+        cfg.has_ipv6 = hasIPv6 ? 1 : 0
+        cfg.ipv6_prefix_len = ipv6PrefixLen
+        copyField(localIPv6, into: &cfg.local_ipv6)
+        copyField(gatewayIPv6, into: &cfg.gateway_ipv6)
+        copyField(dnsIPv6, into: &cfg.dns_ipv6)
 
         guard SeHelperValidateIpRoute(&cfg) else {
             throw HelperError.invalidArgument

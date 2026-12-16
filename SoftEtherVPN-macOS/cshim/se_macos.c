@@ -84,6 +84,7 @@ typedef struct SeMacClientContext {
 	/* TLS policy protected by g_client_tls_lock during handshake */
 	bool verify_server_cert;
 	bool allow_insecure_self_signed;
+	bool has_custom_ca;
 	bool has_pinned_server_sha1;
 	uint8_t pinned_server_sha1[SE_MAC_SHA1_SIZE];
 	bool tls_rejected;
@@ -760,15 +761,18 @@ static bool se_client_check_cert_proc(SESSION *s, CONNECTION *c, X *server_x, bo
 	bool date_ok;
 	bool has_pin;
 	uint8_t pin[SE_MAC_SHA1_SIZE];
+	bool verify_cert;
 	bool allow_insecure;
+	bool has_custom_ca;
+	bool ca_trusted;
 	(void)s;
-	(void)c;
 
 	if (server_x == NULL)
 	{
 		return false;
 	}
 
+	ca_trusted = (c == NULL || c->Err == ERR_NO_ERROR);
 	date_ok = CheckXDateNow(server_x);
 	if (expired != NULL)
 	{
@@ -791,20 +795,34 @@ static bool se_client_check_cert_proc(SESSION *s, CONNECTION *c, X *server_x, bo
 	pthread_mutex_lock(&g_client_tls_lock);
 	has_pin = g_client.has_pinned_server_sha1;
 	memcpy(pin, g_client.pinned_server_sha1, sizeof(pin));
+	verify_cert = g_client.verify_server_cert;
 	allow_insecure = g_client.allow_insecure_self_signed;
+	has_custom_ca = g_client.has_custom_ca;
 
 	if (has_pin)
 	{
-		accepted = se_consttime_equal(sha1, pin, SE_MAC_SHA1_SIZE);
-		if (!accepted)
+		if (!se_consttime_equal(sha1, pin, SE_MAC_SHA1_SIZE))
 		{
+			accepted = false;
 			g_client.tls_rejected = true;
 			g_client.tls_reject_err = ERR_CERT_NOT_TRUSTED;
 			se_copy_str(g_client.tls_reject_msg, sizeof(g_client.tls_reject_msg),
 				"Server certificate SHA-1 pin mismatch");
 		}
+		else if (has_custom_ca && verify_cert && !allow_insecure && !ca_trusted)
+		{
+			accepted = false;
+			g_client.tls_rejected = true;
+			g_client.tls_reject_err = (c != NULL && c->Err != ERR_NO_ERROR) ? c->Err : ERR_CERT_NOT_TRUSTED;
+			se_copy_str(g_client.tls_reject_msg, sizeof(g_client.tls_reject_msg),
+				"Pinned certificate failed custom CA/hostname trust verification");
+		}
+		else
+		{
+			accepted = true;
+		}
 	}
-	else if (allow_insecure)
+	else if (ca_trusted || allow_insecure)
 	{
 		accepted = true;
 	}
@@ -812,12 +830,16 @@ static bool se_client_check_cert_proc(SESSION *s, CONNECTION *c, X *server_x, bo
 	{
 		accepted = false;
 		g_client.tls_rejected = true;
-		g_client.tls_reject_err = ERR_CERT_NOT_TRUSTED;
+		g_client.tls_reject_err = (c != NULL && c->Err != ERR_NO_ERROR) ? c->Err : ERR_CERT_NOT_TRUSTED;
 		se_copy_str(g_client.tls_reject_msg, sizeof(g_client.tls_reject_msg),
 			"Server certificate not trusted");
 	}
 	pthread_mutex_unlock(&g_client_tls_lock);
 
+	if (accepted && c != NULL)
+	{
+		c->Err = ERR_NO_ERROR;
+	}
 	return accepted;
 }
 
@@ -1032,6 +1054,7 @@ bool SeMacClientConnect(const SeMacClientConfig *config, char *err_buf, size_t e
 		return false;
 	}
 	VLanMacOSSetIPv4Enabled(vlan, true);
+	VLanMacOSSetIPv6Enabled(vlan, config->enable_ipv6);
 	if (config->tun_fd >= 0)
 	{
 		VLanMacOSSetTunFd(vlan, config->tun_fd);
@@ -1063,6 +1086,7 @@ bool SeMacClientConnect(const SeMacClientConfig *config, char *err_buf, size_t e
 	pthread_mutex_lock(&g_client_tls_lock);
 	g_client.verify_server_cert = config->verify_server_cert;
 	g_client.allow_insecure_self_signed = config->allow_insecure_self_signed;
+	g_client.has_custom_ca = (config->server_ca_pem != NULL && config->server_ca_pem[0] != '\0');
 	g_client.has_pinned_server_sha1 = config->has_pinned_server_sha1;
 	if (config->has_pinned_server_sha1)
 	{
@@ -1779,6 +1803,46 @@ bool SeMacServerSetHubOnline(const char *hub_name, bool online)
 	return true;
 }
 
+bool SeMacServerSetHubLog(const char *hub_name, bool save_security_log, bool save_packet_log)
+{
+	RPC_HUB_LOG t;
+	UINT err;
+
+	if (!se_valid_str_bounded(hub_name, MAX_HUBNAME_LEN, false))
+	{
+		se_set_error(ERR_INVALID_PARAMETER, "Invalid hub_name", NULL, 0);
+		return false;
+	}
+
+	pthread_mutex_lock(&g_api_lock);
+	if (g_server.server == NULL || g_server.admin == NULL)
+	{
+		se_set_error(ERR_INTERNAL_ERROR, "Server is not running", NULL, 0);
+		pthread_mutex_unlock(&g_api_lock);
+		return false;
+	}
+
+	Zero(&t, sizeof(t));
+	StrCpy(t.HubName, sizeof(t.HubName), (char *)hub_name);
+	err = StGetHubLog(g_server.admin, &t);
+	if (err == ERR_NO_ERROR)
+	{
+		t.LogSetting.SaveSecurityLog = save_security_log;
+		t.LogSetting.SavePacketLog = save_packet_log;
+		err = StSetHubLog(g_server.admin, &t);
+	}
+	if (err != ERR_NO_ERROR)
+	{
+		se_set_cedar_error(err, "SetHubLog failed", NULL, 0);
+		pthread_mutex_unlock(&g_api_lock);
+		return false;
+	}
+
+	se_clear_error();
+	pthread_mutex_unlock(&g_api_lock);
+	return true;
+}
+
 bool SeMacServerEnsureUser(const char *hub_name, const char *username, const char *password)
 {
 	RPC_SET_USER t;
@@ -2312,6 +2376,111 @@ bool SeMacServerSetIpsec(bool l2tp_raw, bool l2tp_ipsec, bool etherip_ipsec, con
 	if (err != ERR_NO_ERROR)
 	{
 		se_set_cedar_error(err, "SetIPsecServices failed", NULL, 0);
+		pthread_mutex_unlock(&g_api_lock);
+		return false;
+	}
+
+	se_clear_error();
+	pthread_mutex_unlock(&g_api_lock);
+	return true;
+}
+
+bool SeMacServerSetIpsecPorts(uint16_t local_ike_port, uint16_t local_natt_port)
+{
+	pthread_mutex_lock(&g_api_lock);
+	if (g_server.server == NULL || g_server.server->IPsecServer == NULL)
+	{
+		se_set_error(ERR_INTERNAL_ERROR, "Server or IPsecServer is not running", NULL, 0);
+		pthread_mutex_unlock(&g_api_lock);
+		return false;
+	}
+
+	IPsecServerSetCustomUdpPorts(g_server.server->IPsecServer, (UINT)local_ike_port, (UINT)local_natt_port);
+	se_clear_error();
+	pthread_mutex_unlock(&g_api_lock);
+	return true;
+}
+
+bool SeMacServerRestoreDdnsKey(const uint8_t *key_data, size_t key_len)
+{
+	if (key_data == NULL || key_len != SHA1_SIZE)
+	{
+		se_set_error(ERR_INVALID_PARAMETER, "DDNS key must be 20 bytes", NULL, 0);
+		return false;
+	}
+
+	pthread_mutex_lock(&g_api_lock);
+	if (g_server.server == NULL)
+	{
+		se_set_error(ERR_INTERNAL_ERROR, "Server is not running", NULL, 0);
+		pthread_mutex_unlock(&g_api_lock);
+		return false;
+	}
+	if (g_server.server->DDnsClient != NULL)
+	{
+		DDNS_CLIENT *c = g_server.server->DDnsClient;
+		Lock(c->Lock);
+		memcpy(c->Key, key_data, SHA1_SIZE);
+		Unlock(c->Lock);
+	}
+	se_clear_error();
+	pthread_mutex_unlock(&g_api_lock);
+	return true;
+}
+
+bool SeMacServerSetCertAndKey(const char *cert_pem, const char *key_pem)
+{
+	X *cert = NULL;
+	K *key = NULL;
+	BUF *cbuf = NULL;
+	BUF *kbuf = NULL;
+	RPC_KEY_PAIR kp;
+	UINT err;
+
+	if (cert_pem == NULL || cert_pem[0] == '\0' || key_pem == NULL || key_pem[0] == '\0')
+	{
+		se_set_error(ERR_INVALID_PARAMETER, "Invalid server certificate or key PEM", NULL, 0);
+		return false;
+	}
+
+	cbuf = NewBuf();
+	kbuf = NewBuf();
+	WriteBuf(cbuf, (void *)cert_pem, (UINT)strnlen(cert_pem, 262144U));
+	WriteBuf(kbuf, (void *)key_pem, (UINT)strnlen(key_pem, 262144U));
+	SeekBuf(cbuf, 0, 0);
+	SeekBuf(kbuf, 0, 0);
+	cert = BufToX(cbuf, true);
+	key = BufToK(kbuf, true, true, NULL);
+	FreeBuf(cbuf);
+	FreeBuf(kbuf);
+
+	if (cert == NULL || key == NULL || !CheckXandK(cert, key))
+	{
+		if (cert != NULL) FreeX(cert);
+		if (key != NULL) FreeK(key);
+		se_set_error(ERR_INVALID_PARAMETER, "Server certificate/key mismatch or invalid PEM", NULL, 0);
+		return false;
+	}
+
+	pthread_mutex_lock(&g_api_lock);
+	if (g_server.server == NULL || g_server.admin == NULL)
+	{
+		pthread_mutex_unlock(&g_api_lock);
+		FreeX(cert);
+		FreeK(key);
+		se_set_error(ERR_INTERNAL_ERROR, "Server is not running", NULL, 0);
+		return false;
+	}
+
+	Zero(&kp, sizeof(kp));
+	kp.Cert = cert;
+	kp.Key = key;
+	kp.Flag1 = 1;
+	err = StSetServerCert(g_server.admin, &kp);
+	FreeRpcKeyPair(&kp);
+	if (err != ERR_NO_ERROR)
+	{
+		se_set_cedar_error(err, "SetServerCert failed", NULL, 0);
 		pthread_mutex_unlock(&g_api_lock);
 		return false;
 	}
@@ -2988,6 +3157,12 @@ SeMacPack *SeMacWpcCall(
 	verify_opt.VerifyPeer = true;
 	verify_opt.AddDefaultCA = true;
 	verify_opt.VerifyHostname = true;
+	if (options != NULL && (options->pinned_sha1_count > 0 || options->verify_cb != NULL) &&
+		(options->ca_cert_pem == NULL || options->ca_cert_pem[0] == '\0'))
+	{
+		/* Defer self-signed CA failures until leaf SHA-1 pin and/or verify_cb executes below */
+		verify_opt.PromptOnVerifyFail = true;
+	}
 	if (options != NULL && options->ca_cert_pem != NULL && options->ca_cert_pem[0] != '\0')
 	{
 		ca_list = se_parse_pem_cert_list(options->ca_cert_pem);
@@ -3012,10 +3187,11 @@ SeMacPack *SeMacWpcCall(
 		goto cleanup;
 	}
 
-	/* Optional caller SHA-1 pin & custom verification callback (layered AFTER strict CA+hostname) */
+	/* Optional caller SHA-1 pin & custom verification callback */
 	if (options != NULL && (options->pinned_sha1_count > 0 || options->verify_cb != NULL))
 	{
 		UCHAR cert_sha1[SHA1_SIZE];
+		bool ca_verified = (ssl_err == 0);
 		Zero(cert_sha1, sizeof(cert_sha1));
 		GetXDigest(s->RemoteX, cert_sha1, true);
 
@@ -3045,7 +3221,7 @@ SeMacPack *SeMacWpcCall(
 			if (der != NULL)
 			{
 				cb_ok = options->verify_cb((const uint8_t *)der->Buf, (size_t)der->Size,
-					cert_sha1, sni_host, true, options->verify_user_data);
+					cert_sha1, sni_host, ca_verified, options->verify_user_data);
 				FreeBuf(der);
 			}
 			if (!cb_ok)

@@ -84,10 +84,15 @@ static void test_route_validation(void)
 		TEST_ASSERT(!SeHelperValidateIpRoute(&bad));
 	}
 
-	/* Wildcard / invalid VPN server IP rejected */
+	/* Wildcard / loopback / multicast VPN server IP rejected */
 	{
 		SeHelperRouteConfig bad = cfg;
 		snprintf(bad.vpn_server_ipv4, sizeof(bad.vpn_server_ipv4), "0.0.0.0");
+		TEST_ASSERT(!SeHelperValidateIpRoute(&bad));
+	}
+	{
+		SeHelperRouteConfig bad = cfg;
+		snprintf(bad.vpn_server_ipv4, sizeof(bad.vpn_server_ipv4), "127.0.0.1");
 		TEST_ASSERT(!SeHelperValidateIpRoute(&bad));
 	}
 	{
@@ -120,14 +125,23 @@ static void test_port_forward_and_pf_rules(void)
 	req.local_ike_port = 10500;
 	req.local_natt_port = 14500;
 
+	TEST_ASSERT(strncmp(SE_HELPER_PF_ANCHOR, "com.apple/", 10) == 0);
 	TEST_ASSERT(SeHelperValidatePortForward(&req));
 	TEST_ASSERT(SeHelperFormatPfAnchorRules(&req, rules, sizeof(rules)));
-	TEST_ASSERT(strstr(rules, "rdr pass on en0 proto tcp from any to any port 443 -> 127.0.0.1 port 4443\n") != NULL);
-	TEST_ASSERT(strstr(rules, "rdr pass on en0 proto udp from any to any port 500 -> 127.0.0.1 port 10500\n") != NULL);
-	TEST_ASSERT(strstr(rules, "rdr pass on en0 proto udp from any to any port 4500 -> 127.0.0.1 port 14500\n") != NULL);
+	TEST_ASSERT(strstr(rules, "rdr pass on en0 inet proto tcp from any to (en0) port 443 -> 127.0.0.1 port 4443\n") != NULL);
+	TEST_ASSERT(strstr(rules, "rdr pass on en0 inet proto udp from any to (en0) port 500 -> 127.0.0.1 port 10500\n") != NULL);
+	TEST_ASSERT(strstr(rules, "rdr pass on en0 inet proto udp from any to (en0) port 4500 -> 127.0.0.1 port 14500\n") != NULL);
 	TEST_ASSERT(strchr(rules, ';') == NULL);
 	TEST_ASSERT(strchr(rules, '|') == NULL);
 	TEST_ASSERT(strchr(rules, '$') == NULL);
+
+	/* Blank ext_ifname must be rejected so outbound host HTTPS traffic is never hijacked */
+	{
+		SeHelperPortForwardRequest no_if = req;
+		no_if.ext_ifname[0] = '\0';
+		TEST_ASSERT(!SeHelperValidatePortForward(&no_if));
+		TEST_ASSERT(!SeHelperFormatPfAnchorRules(&no_if, rules, sizeof(rules)));
+	}
 
 	/* Standalone single-port validator rejects arbitrary privileged ports */
 	TEST_ASSERT(SeHelperValidateSingleForwardRule("en0", SE_HELPER_PROTO_TCP, 443, 4443));

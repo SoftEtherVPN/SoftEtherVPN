@@ -367,6 +367,19 @@ int main(void)
 			TEST_ASSERT(found_testuser);
 		}
 
+		/* Disable/restore hub logging & IPsec custom UDP ports cleanly */
+		TEST_ASSERT(SeMacServerSetHubLog("TESTHUB", false, false));
+		TEST_ASSERT(SeMacServerSetHubLog("TESTHUB", true, true));
+		TEST_ASSERT(SeMacServerSetHubLog("TESTHUB", false, false));
+		TEST_ASSERT(SeMacServerSetIpsecPorts(10500, 14500));
+		TEST_ASSERT(SeMacServerSetIpsec(false, true, false, "testpsk", "TESTHUB"));
+		TEST_ASSERT(SeMacServerSetIpsec(false, false, false, "", "TESTHUB"));
+		{
+			uint8_t bad_key[10] = {0};
+			TEST_ASSERT(!SeMacServerRestoreDdnsKey(bad_key, sizeof(bad_key)));
+			TEST_ASSERT(!SeMacServerSetCertAndKey("NOT_PEM", "NOT_KEY"));
+		}
+
 		/* Detach TunFd before closing caller-owned socketpair */
 		TEST_ASSERT(SeMacClientSetTunFd(-1));
 		close(tun_sv[0]);
