@@ -17,6 +17,11 @@ ENTRIES *EnumEntries(const char *path)
 	}
 
 	ENTRIES *entries = calloc(1, sizeof(ENTRIES));
+	if (!entries)
+	{
+		tinydir_close(&dir);
+		return NULL;
+	}
 
 	for (size_t i = 0; i < dir.n_files; ++i)
 	{
@@ -24,6 +29,7 @@ ENTRIES *EnumEntries(const char *path)
 		if (tinydir_readfile_n(&dir, &file, i) == -1)
 		{
 			printf("tinydir_readfile_n() failed at index %zu!\n", i);
+			tinydir_close(&dir);
 			FreeEntries(entries);
 			return NULL;
 		}
@@ -41,10 +47,16 @@ ENTRIES *EnumEntries(const char *path)
 			continue;
 		}
 #endif
-		++entries->Num;
-		entries->List = realloc(entries->List, sizeof(ENTRY) * entries->Num);
+		ENTRY *new_list = realloc(entries->List, sizeof(ENTRY) * (entries->Num + 1));
+		if (!new_list)
+		{
+			tinydir_close(&dir);
+			FreeEntries(entries);
+			return NULL;
+		}
+		entries->List = new_list;
 
-		ENTRY *entry = &entries->List[entries->Num - 1];
+		ENTRY *entry = &entries->List[entries->Num++];
 		entry->IsDir = file.is_dir;
 		strcpy(entry->Path, file.path);
 	}
@@ -67,15 +79,26 @@ ENTRIES *EnumEntriesRecursively(const char *path, const bool files_only)
 	}
 
 	ENTRIES *entries = calloc(1, sizeof(ENTRIES));
+	if (!entries)
+	{
+		FreeEntries(tmp);
+		return NULL;
+	}
 
 	for (size_t i = 0; i < tmp->Num; ++i)
 	{
 		ENTRY *entry = &tmp->List[i];
 		if (!files_only || !entry->IsDir)
 		{
-			++entries->Num;
-			entries->List = realloc(entries->List, sizeof(ENTRY) * entries->Num);
-			memcpy(&entries->List[entries->Num - 1], entry, sizeof(ENTRY));
+			ENTRY *new_list = realloc(entries->List, sizeof(ENTRY) * (entries->Num + 1));
+			if (!new_list)
+			{
+				FreeEntries(tmp);
+				FreeEntries(entries);
+				return NULL;
+			}
+			entries->List = new_list;
+			memcpy(&entries->List[entries->Num++], entry, sizeof(ENTRY));
 		}
 
 		if (!entry->IsDir)
@@ -91,8 +114,16 @@ ENTRIES *EnumEntriesRecursively(const char *path, const bool files_only)
 
 		const size_t offset = tmp->Num;
 
+		ENTRY *new_tmp_list = realloc(tmp->List, sizeof(ENTRY) * (tmp->Num + tmp_2->Num));
+		if (!new_tmp_list)
+		{
+			FreeEntries(tmp_2);
+			FreeEntries(tmp);
+			FreeEntries(entries);
+			return NULL;
+		}
+		tmp->List = new_tmp_list;
 		tmp->Num += tmp_2->Num;
-		tmp->List = realloc(tmp->List, sizeof(ENTRY) * tmp->Num);
 
 		memcpy(&tmp->List[offset], tmp_2->List, sizeof(ENTRY) * tmp_2->Num);
 
