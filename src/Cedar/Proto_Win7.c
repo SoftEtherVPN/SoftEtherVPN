@@ -390,6 +390,10 @@ bool IPsecWin7InitApi()
 	}
 
 	api = malloc(sizeof(IPSEC_WIN7_FUNCTIONS));
+	if (api == NULL)
+	{
+		return false;
+	}
 	Zero(api, sizeof(IPSEC_WIN7_FUNCTIONS));
 
 	api->FwpmEngineOpen0 = 

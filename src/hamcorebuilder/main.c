@@ -25,13 +25,28 @@ int main(const int argc, const char *argv[])
 	}
 
 	const size_t num = entries->Num;
-	char **paths = malloc(sizeof(char *) * num);
+	char **paths = num > 0 ? malloc(sizeof(char *) * num) : NULL;
+	if (num > 0 && !paths)
+	{
+		FreeEntries(entries);
+		return 1;
+	}
 
 	for (size_t i = 0; i < num; ++i)
 	{
 		const ENTRY *entry = &entries->List[i];
 		const size_t path_len = strlen(entry->Path);
 		paths[i] = malloc(path_len + 1);
+		if (!paths[i])
+		{
+			for (size_t j = 0; j < i; ++j)
+			{
+				free(paths[j]);
+			}
+			free(paths);
+			FreeEntries(entries);
+			return 1;
+		}
 		memcpy(paths[i], entry->Path, path_len + 1);
 	}
 

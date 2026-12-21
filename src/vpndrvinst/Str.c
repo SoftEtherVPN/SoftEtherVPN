@@ -1,5 +1,6 @@
 #include "Str.h"
 
+#include <stddef.h>
 #include <stdint.h>
 #include <stdio.h>
 #include <stdlib.h>
@@ -85,12 +86,18 @@ char *StrReplace(char *str, size_t *size, const char *target, const char *replac
 			const size_t required_size = new_str_len + 1;
 			if (*size < required_size)
 			{
-				const char *old_str = str;
+				const ptrdiff_t seek_off = seek - str;
+				const ptrdiff_t at_off = at_target - str;
+				char *new_str = realloc(str, required_size);
+				if (!new_str)
+				{
+					return str;
+				}
 
 				*size = required_size;
-				str = realloc(str, *size);
-				seek = str + (seek - old_str);
-				at_target = str + (at_target - old_str);
+				str = new_str;
+				seek = str + seek_off;
+				at_target = str + at_off;
 			}
 		}
 
@@ -103,8 +110,12 @@ char *StrReplace(char *str, size_t *size, const char *target, const char *replac
 
 	if (shrink && *size > str_len + 1)
 	{
-		*size = str_len + 1;
-		str = realloc(str, *size);
+		char *new_str = realloc(str, str_len + 1);
+		if (new_str)
+		{
+			*size = str_len + 1;
+			str = new_str;
+		}
 	}
 
 	return str;
