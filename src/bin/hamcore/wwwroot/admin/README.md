@@ -1,10 +1,10 @@
 # About "admin" directory (for developers)
 This `bin/hamcore/wwwroot/admin/` directory is the web contents root of the embedded HTML5 web administration console: `http://<vpn_server_host>:<port>/admin/`.
 
-Currently there is only the `default/` sub directory. It is corresponding to `http://<vpn_server_host>:<port>/admin/default/`.
+Currently there are the `default/` and `panel/` sub directories. They are corresponding to `http://<vpn_server_host>:<port>/admin/default/` and `http://<vpn_server_host>:<port>/admin/panel/`.
 
 
-The `/admin/index.html` file always redirects all clients to the `/admin/default/`.
+The `/admin/index.html` file always redirects all clients to the `/admin/panel/`.
 
 
 If you are willing to develop the web-based administration console you have two choices:
