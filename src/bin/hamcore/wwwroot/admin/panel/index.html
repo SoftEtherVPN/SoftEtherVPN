@@ -1,0 +1,432 @@
+<!DOCTYPE html>
+<html lang="en">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<title>SoftEther VPN Server</title>
+<style>
+* { box-sizing: border-box; }
+[hidden] { display: none !important; }
+body { margin: 0; background: #fff; color: #000; font: 14px/1.4 Arial, Helvetica, sans-serif; }
+.page { max-width: 760px; margin: 0 auto; padding: 24px 16px 48px; }
+button, input, select { font: inherit; color: inherit; }
+button { padding: 5px 12px; border: 1px solid #b5b5b5; border-radius: 3px; background: #f5f5f5; cursor: pointer; }
+button:hover { background: #e9e9e9; }
+button:disabled { color: #767676; cursor: default; }
+button.primary { border-color: #555; font-weight: bold; }
+button.plain { padding: 5px 4px; border-color: transparent; background: none; text-decoration: underline; }
+button.danger { color: #b00000; }
+:focus-visible { outline: 2px solid #000; outline-offset: 1px; }
+input:not([type=checkbox]), select { width: 100%; padding: 5px 7px; border: 1px solid #b5b5b5; border-radius: 3px; background: #fff; }
+
+header { display: flex; align-items: center; gap: 10px; margin-bottom: 14px; }
+h1 { flex: 1; min-width: 0; margin: 0; font-size: 20px; line-height: 1.3; overflow-wrap: anywhere; }
+h1 select { width: auto; max-width: 100%; margin-left: -4px; padding: 0; border: 0; font-weight: inherit; }
+#status { color: #b00000; }
+#status:not(:empty) { margin-bottom: 10px; }
+
+section h2 { margin: 22px 0 6px; font-size: 14px; }
+section.online h2 { color: #18702f; }
+.rows { margin: 0; padding: 0; list-style: none; border-top: 1px solid #ddd; }
+.row { display: grid; grid-template-columns: minmax(0, 1fr) 210px 80px; gap: 12px; width: 100%; padding: 7px 6px; border: 0; border-bottom: 1px solid #ddd; border-radius: 0; background: none; text-align: left; font-variant-numeric: tabular-nums; }
+.row:hover { background: #f5f5f5; }
+.row .name { overflow-wrap: anywhere; }
+.row .note { margin-left: 8px; color: #666; }
+.row .traffic { text-align: right; }
+.row .warn { color: #b00000; }
+.empty { color: #666; }
+
+dialog { width: min(460px, calc(100vw - 24px)); max-height: calc(100dvh - 24px); padding: 18px 20px; border: 1px solid #888; border-radius: 4px; background: #fff; color: #000; }
+dialog::backdrop { background: rgb(0 0 0 / .25); }
+dialog h2:focus-visible { outline: none; }
+dialog h2 { margin: 0 0 14px; font-size: 17px; overflow-wrap: anywhere; }
+dialog h3 { margin: 0; font-size: 14px; }
+.field { display: grid; grid-template-columns: 110px minmax(0, 1fr); align-items: center; gap: 10px; margin-bottom: 10px; }
+.check { display: flex; gap: 8px; align-items: center; margin: 0 0 8px 120px; }
+.check input { margin: 0; }
+.inline { display: flex; gap: 6px; }
+.inline > input { flex: 1; min-width: 0; }
+.actions { display: flex; flex-wrap: wrap; gap: 8px; margin-top: 18px; }
+.actions .danger { margin-left: auto; }
+.error { margin: 10px 0 0; color: #b00000; }
+.error:empty { display: none; }
+.item { display: flex; align-items: center; gap: 6px; padding: 7px 0; border-bottom: 1px solid #ddd; }
+.item > :first-child { flex: 1; min-width: 0; overflow-wrap: anywhere; }
+.item small { margin-left: 8px; font-size: inherit; color: #666; }
+#connections:not(:empty), #hubItems { margin-bottom: 16px; }
+
+@media (max-width: 560px) {
+  header { flex-wrap: wrap; }
+  h1 { flex-basis: 100%; }
+  .row { grid-template-columns: minmax(0, 1fr) auto; gap: 0 12px; }
+  .row .name { grid-column: 1 / -1; }
+  .row .when, .row .traffic { color: #666; }
+  .row .warn { color: #b00000; }
+  .field { grid-template-columns: 1fr; gap: 4px; }
+  .check { margin-left: 0; }
+  button, input:not([type=checkbox]), select { min-height: 40px; font-size: 16px; }
+}
+</style>
+</head>
+<body>
+<div class="page">
+  <header>
+    <h1><span id="hubName">Loading</span><select id="hubSelect" aria-label="Virtual Hub" hidden></select></h1>
+    <button id="manageHubs" class="plain" hidden>Manage hubs</button>
+    <button id="addUser" class="primary" disabled>Add user</button>
+  </header>
+  <div id="status" role="status"></div>
+  <input id="search" type="search" placeholder="Find a user" aria-label="Find a user">
+  <main id="list"></main>
+</div>
+
+<dialog id="userDialog" aria-labelledby="userTitle">
+  <form id="userForm">
+    <h2 id="userTitle" tabindex="-1" autofocus></h2>
+    <div id="connections"></div>
+    <label class="field" id="nameField"><span>Name</span><input name="name" autocomplete="off" autocapitalize="none" spellcheck="false"></label>
+    <div class="field" id="passwordField">
+      <span id="passwordLabel">Password</span>
+      <div class="inline"><input name="password" aria-labelledby="passwordLabel" autocomplete="off" autocapitalize="none" spellcheck="false"><button type="button" id="generate">Generate</button></div>
+    </div>
+    <label class="field"><span>Note</span><input name="note" autocomplete="off"></label>
+    <label class="field"><span>Access ends on</span><input name="expires" type="date"></label>
+    <label class="check"><input name="isolated" type="checkbox"><span>Isolate from other users</span></label>
+    <label class="check" id="blockedField"><input name="blocked" type="checkbox"><span>Block access and disconnect</span></label>
+    <p class="error" role="alert"></p>
+    <div class="actions">
+      <button class="primary" id="saveUser"></button>
+      <button type="button" data-close>Cancel</button>
+      <button type="button" class="danger" id="deleteUser">Delete user</button>
+    </div>
+  </form>
+</dialog>
+
+<dialog id="createdDialog" aria-labelledby="createdTitle">
+  <h2 id="createdTitle"></h2>
+  <p>Copy the password now. It can't be shown again.</p>
+  <label class="field"><span>Password</span><input id="createdPassword" readonly></label>
+  <div class="actions"><button class="primary" id="copyLogin">Copy name and password</button><button data-close>Close</button></div>
+</dialog>
+
+<dialog id="hubDialog" aria-labelledby="hubTitle">
+  <h2 id="hubTitle" tabindex="-1" autofocus>Virtual Hubs</h2>
+  <div id="hubItems"></div>
+  <form id="hubForm">
+    <label class="field"><span>New hub name</span><span class="inline"><input name="name" autocomplete="off" required><button>Create hub</button></span></label>
+  </form>
+  <p class="error" role="alert"></p>
+  <div class="actions"><button data-close>Close</button></div>
+</dialog>
+
+<script>
+"use strict";
+
+const NEVER = "1970-01-01T09:00:00.000Z";
+const AUTH_PASSWORD = 1;
+const DEFAULT_POLICY = { "policy:Access_bool": true, "policy:MaxConnection_u32": 32, "policy:TimeOut_u32": 20, "policy:Ver3_bool": true };
+
+const $ = id => document.getElementById(id);
+const form = $("userForm");
+const field = form.elements;
+let hubs = [], users = [], sessions = [];
+let hub = "", editing = null;
+
+async function rpc(method, params = {}) {
+  const response = await fetch("/api/", { method: "POST", body: JSON.stringify({ jsonrpc: "2.0", id: "1", method, params }) });
+  if (!response.ok) throw new Error(response.status === 401 ? "Sign in again: reload this page." : `The server answered with HTTP ${response.status}.`);
+  const reply = await response.json();
+  if (reply.error) throw new Error(reply.error.message);
+  return reply.result;
+}
+const hubRpc = (method, params) => rpc(method, { HubName_str: hub, ...params });
+
+function el(tag, props = {}, ...children) {
+  const node = Object.assign(document.createElement(tag), props);
+  node.append(...children);
+  return node;
+}
+
+const same = (a, b) => a.toLowerCase() === b.toLowerCase();
+const isSet = date => new Date(date).getFullYear() > 1971;
+const isExpired = user => isSet(user.Expires_dt) && new Date(user.Expires_dt) < new Date();
+const day = date => new Date(date).toLocaleDateString("en-GB", { day: "numeric", month: "short", year: "numeric" });
+const connectionsOf = name => sessions.filter(s => same(s.Username_str, name));
+
+function since(date) {
+  const minutes = Math.max(0, Math.floor((Date.now() - new Date(date)) / 60000));
+  if (minutes < 60) return `${minutes} min`;
+  if (minutes < 48 * 60) return `${Math.floor(minutes / 60)} h`;
+  return `${Math.floor(minutes / 1440)} days`;
+}
+
+function bytes(n) {
+  const units = ["B", "KB", "MB", "GB", "TB"];
+  let i = 0;
+  while (n >= 1000 && i < units.length - 1) { n /= 1000; i++; }
+  return `${n >= 100 || i === 0 ? Math.round(n) : n.toFixed(1)} ${units[i]}`;
+}
+
+function describe(user, connections) {
+  if (user.DenyAccess_bool) return ["Blocked", "warn"];
+  if (isExpired(user)) return [`Ended ${day(user.Expires_dt)}`, "warn"];
+  if (connections.length) {
+    const oldest = connections.map(c => c.CreatedTime_dt).sort()[0];
+    return [`Connected ${since(oldest)}${connections.length > 1 ? `, ${connections.length} devices` : ""}`, ""];
+  }
+  return [isSet(user.LastLoginTime_dt) ? `Last seen ${day(user.LastLoginTime_dt)}` : "Never connected", ""];
+}
+
+function userRow(user) {
+  const [when, tone] = describe(user, connectionsOf(user.Name_str));
+  const name = el("span", { className: "name" }, user.Name_str);
+  if (user.Note_utf) name.append(el("span", { className: "note" }, user.Note_utf));
+  const traffic = (user["Ex.Recv.UnicastBytes_u64"] || 0) + (user["Ex.Send.UnicastBytes_u64"] || 0);
+  const row = el("button", { className: "row", onclick: () => openUser(user) }, name,
+    el("span", { className: `when ${tone}` }, when), el("span", { className: "traffic", title: "Total traffic" }, bytes(traffic)));
+  row.dataset.user = user.Name_str;
+  return el("li", {}, row);
+}
+
+function connectionItem(session, label) {
+  const button = el("button", { type: "button", className: "danger" }, "Disconnect");
+  button.onclick = () => attempt(button, async () => {
+    await hubRpc("DeleteSession", { Name_str: session.Name_str });
+    button.closest(".item").remove();
+    await load();
+  });
+  return el("div", { className: "item" }, el("div", {}, label || session.ClientIP_ip || session.Ip_ip,
+    el("small", {}, `${since(session.CreatedTime_dt)}, ${bytes(session.PacketSize_u64)}`)), button);
+}
+
+function render() {
+  const focused = document.activeElement?.dataset?.user;
+  const query = $("search").value.trim().toLowerCase();
+  const shown = users.filter(u => `${u.Name_str} ${u.Note_utf}`.toLowerCase().includes(query));
+  const online = shown.filter(u => connectionsOf(u.Name_str).length);
+  const offline = shown.filter(u => !connectionsOf(u.Name_str).length);
+  const others = sessions.filter(s => !users.some(u => same(u.Name_str, s.Username_str)));
+  const section = (title, className, items) => el("section", { className }, el("h2", {}, title), el("ul", { className: "rows" }, ...items.map(userRow)));
+
+  const parts = [];
+  if (online.length) parts.push(section(`${online.length} online`, "online", online));
+  if (offline.length) parts.push(section(`${offline.length} offline`, "", offline));
+  if (others.length && !query) parts.push(el("section", {}, el("h2", {}, "Connections without a user here"), ...others.map(s => connectionItem(s, s.Username_str || s.Name_str))));
+  if (!shown.length) parts.push(el("p", { className: "empty" }, query ? "No user matches this search." : hub ? "No users in this hub yet. Add the first one." : "No Virtual Hubs yet. Create one in Manage hubs."));
+  $("list").replaceChildren(...parts);
+
+  if (focused) [...document.querySelectorAll(".row")].find(r => r.dataset.user === focused)?.focus();
+}
+
+async function load() {
+  hubs = (await rpc("EnumHub")).HubList || [];
+  if (!hubs.some(h => h.HubName_str === hub)) hub = hubs[0]?.HubName_str || "";
+  const wanted = hub;
+  const [userReply, sessionReply] = hub ? await Promise.all([hubRpc("EnumUser"), hubRpc("EnumSession")]) : [{}, {}];
+  if (wanted !== hub) return;
+
+  users = (userReply.UserList || []).sort((a, b) => b.LastLoginTime_dt.localeCompare(a.LastLoginTime_dt) || a.Name_str.localeCompare(b.Name_str));
+  sessions = (sessionReply.SessionList || []).filter(s => !(s.SecureNATMode_bool || s.LinkMode_bool || s.BridgeMode_bool || s.Layer3Mode_bool));
+
+  const many = hubs.length > 1;
+  $("hubSelect").hidden = !many;
+  $("hubName").hidden = many;
+  $("hubName").textContent = hub || "SoftEther VPN Server";
+  $("hubSelect").replaceChildren(...hubs.map(h => el("option", { value: h.HubName_str, selected: h.HubName_str === hub }, h.HubName_str)));
+  $("addUser").disabled = !hub;
+  render();
+}
+
+async function refresh() {
+  try {
+    await load();
+    $("status").textContent = "";
+  } catch (e) {
+    $("status").textContent = e instanceof TypeError ? "Can't reach the server. Trying again every 10 seconds." : e.message;
+  }
+}
+
+async function attempt(button, action) {
+  const error = button.closest("dialog")?.querySelector(".error") || $("status");
+  error.textContent = "";
+  button.disabled = true;
+  try {
+    await action();
+  } catch (e) {
+    error.textContent = e instanceof TypeError ? "Can't reach the server. Check the connection and try again." : e.message;
+  } finally {
+    button.disabled = false;
+  }
+}
+
+function confirmClick(button, label, action) {
+  button.textContent = label;
+  let armed = false;
+  button.onclick = () => {
+    if (armed) return attempt(button, action);
+    armed = true;
+    button.textContent = `Confirm: ${label.toLowerCase()}`;
+  };
+}
+
+function setPolicy(user, blocked, isolated) {
+  if (!user.UsePolicy_bool) Object.assign(user, DEFAULT_POLICY);
+  user["policy:Access_bool"] = !blocked;
+  user["policy:PrivacyFilter_bool"] = isolated;
+  // A user without a policy of their own keeps inheriting the group policy.
+  user.UsePolicy_bool = Object.keys(user).some(key => key.startsWith("policy:") && user[key] !== (DEFAULT_POLICY[key] ?? (key.endsWith("_bool") ? false : 0)));
+}
+
+const localDate = date => {
+  const d = new Date(date);
+  return `${d.getFullYear()}-${String(d.getMonth() + 1).padStart(2, "0")}-${String(d.getDate()).padStart(2, "0")}`;
+};
+
+async function disconnectAll(name) {
+  const list = (await hubRpc("EnumSession")).SessionList || [];
+  for (const s of list.filter(s => same(s.Username_str, name))) await hubRpc("DeleteSession", { Name_str: s.Name_str });
+}
+
+function showUserForm(title, save, user) {
+  form.reset();
+  form.querySelector(".error").textContent = "";
+  $("userTitle").textContent = title;
+  $("saveUser").textContent = save;
+  $("nameField").hidden = !!user;
+  field.name.required = !user;
+  field.password.required = !user;
+  $("passwordLabel").textContent = user ? "New password" : "Password";
+  field.password.placeholder = user ? "Unchanged" : "";
+  $("passwordField").hidden = !!user && user.AuthType_u32 !== AUTH_PASSWORD;
+  $("blockedField").hidden = $("deleteUser").hidden = !user;
+  $("connections").replaceChildren();
+  $("userDialog").showModal();
+}
+
+function openUser(listed) {
+  const row = document.activeElement;
+  attempt(row, async () => {
+    const user = await hubRpc("GetUser", { Name_str: listed.Name_str });
+    editing = listed.Name_str;
+    showUserForm(editing, "Save changes", user);
+    const connections = connectionsOf(editing);
+    if (connections.length) $("connections").append(el("h3", {}, "Connected now"), ...connections.map(s => connectionItem(s)));
+    field.note.value = user.Note_utf;
+    field.expires.value = isSet(user.ExpireTime_dt) ? localDate(user.ExpireTime_dt) : "";
+    field.isolated.checked = !!user["policy:PrivacyFilter_bool"];
+    field.blocked.checked = !!user.UsePolicy_bool && !user["policy:Access_bool"];
+    confirmClick($("deleteUser"), "Delete user", async () => {
+      await hubRpc("DeleteUser", { Name_str: editing });
+      await disconnectAll(editing);
+      $("userDialog").close();
+      await load();
+    });
+  });
+}
+
+form.onsubmit = event => {
+  event.preventDefault();
+  attempt($("saveUser"), async () => {
+    const password = field.password.value;
+    const name = editing || field.name.value.trim();
+    const user = editing ? await hubRpc("GetUser", { Name_str: name }) : { Name_str: name, AuthType_u32: AUTH_PASSWORD, ExpireTime_dt: NEVER };
+    user.Note_utf = field.note.value;
+    const expires = isSet(user.ExpireTime_dt) ? localDate(user.ExpireTime_dt) : "";
+    if (field.expires.value !== expires) user.ExpireTime_dt = field.expires.value ? new Date(`${field.expires.value}T23:59:59`).toISOString() : NEVER;
+    if (password) {
+      user.Auth_Password_str = password;
+      // The server ignores a new password while the old hash is present.
+      delete user.HashedKey_bin;
+      delete user.NtLmSecureHash_bin;
+    }
+    setPolicy(user, field.blocked.checked, field.isolated.checked);
+    await hubRpc(editing ? "SetUser" : "CreateUser", user);
+    if (field.blocked.checked) await disconnectAll(name);
+    if (!editing) localStorage.setItem("isolateNewUsers", field.isolated.checked ? "1" : "");
+    $("userDialog").close();
+    if (!editing) {
+      $("createdTitle").textContent = `${name} can connect now`;
+      $("createdPassword").value = password;
+      $("copyLogin").textContent = "Copy name and password";
+      $("copyLogin").onclick = async () => {
+        await navigator.clipboard.writeText(`${name}\n${password}`);
+        $("copyLogin").textContent = "Copied";
+      };
+      $("createdDialog").showModal();
+    }
+    await refresh();
+  });
+};
+
+$("addUser").onclick = () => {
+  editing = null;
+  showUserForm("Add user", "Add user");
+  field.isolated.checked = !!localStorage.getItem("isolateNewUsers");
+  field.name.focus();
+};
+
+$("generate").onclick = () => {
+  const alphabet = "abcdefghjkmnpqrstuvwxyz23456789";
+  let password = "";
+  while (password.length < 16) {
+    const [value] = crypto.getRandomValues(new Uint8Array(1));
+    if (value < 256 - 256 % alphabet.length) password += alphabet[value % alphabet.length];
+  }
+  field.password.value = password;
+};
+
+function renderHubs() {
+  $("hubItems").replaceChildren(...hubs.map(h => {
+    const name = h.HubName_str;
+    const toggle = el("button", {}, h.Online_bool ? "Take offline" : "Bring online");
+    const change = async (method, params) => {
+      await rpc(method, { HubName_str: name, ...params });
+      await load();
+      renderHubs();
+    };
+    if (h.Online_bool) confirmClick(toggle, "Take offline", () => change("SetHubOnline", { Online_bool: false }));
+    else toggle.onclick = () => attempt(toggle, () => change("SetHubOnline", { Online_bool: true }));
+    const remove = el("button", { className: "danger" });
+    confirmClick(remove, "Delete", () => change("DeleteHub"));
+    return el("div", { className: "item" }, el("div", {}, name, el("small", {}, `${h.Online_bool ? "Online" : "Offline"}, ${h.NumUsers_u32} users`)), toggle, remove);
+  }));
+}
+
+$("manageHubs").onclick = () => {
+  $("hubDialog").querySelector(".error").textContent = "";
+  renderHubs();
+  $("hubDialog").showModal();
+};
+
+$("hubForm").onsubmit = event => {
+  event.preventDefault();
+  const input = event.target.elements.name;
+  attempt(event.submitter, async () => {
+    await rpc("CreateHub", { HubName_str: input.value.trim(), HubType_u32: 0, Online_bool: true });
+    hub = input.value.trim();
+    input.value = "";
+    await load();
+    renderHubs();
+  });
+};
+
+$("hubSelect").onchange = event => { hub = event.target.value; $("search").value = ""; refresh(); };
+$("search").oninput = render;
+for (const button of document.querySelectorAll("[data-close]")) button.onclick = () => button.closest("dialog").close();
+for (const dialog of [$("userDialog"), $("hubDialog")]) {
+  const outside = event => {
+    const box = dialog.getBoundingClientRect();
+    return event.target === dialog && (event.clientX < box.left || event.clientX > box.right || event.clientY < box.top || event.clientY > box.bottom);
+  };
+  let pressedOutside = false;
+  dialog.onpointerdown = event => { pressedOutside = outside(event); };
+  dialog.onclick = event => { if (pressedOutside && outside(event)) dialog.close(); };
+}
+
+refresh();
+// Hub administrators are not allowed to call this, so it tells the two roles apart.
+rpc("GetSpecialListener").then(() => { $("manageHubs").hidden = false; }, () => {});
+setInterval(() => { if (!document.hidden && !document.querySelector("dialog[open]")) refresh(); }, 10000);
+</script>
+</body>
+</html>
