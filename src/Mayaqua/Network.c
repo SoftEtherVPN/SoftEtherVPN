@@ -20079,11 +20079,15 @@ bool GetSniNameFromSslPacket(UCHAR *packet_buf, UINT packet_size, char *sni, UIN
 
 		if (content_type == 0x16 && version >= 0x0301)
 		{
-			UCHAR *handshake_data = Malloc(handshake_length);
+			// A large ClientHello continues in the following TCP segments.
+			// In that case, parse only the part contained in this packet.
+			UINT handshake_size = MIN(handshake_length, ReadBufRemainSize(buf));
+			bool truncated = (handshake_size < handshake_length);
+			UCHAR *handshake_data = Malloc(handshake_size);
 
-			if (ReadBuf(buf, handshake_data, handshake_length) == handshake_length)
+			if (ReadBuf(buf, handshake_data, handshake_size) == handshake_size)
 			{
-				BUF *buf2 = NewBufFromMemory(handshake_data, handshake_length);
+				BUF *buf2 = NewBufFromMemory(handshake_data, handshake_size);
 				USHORT handshake_type;
 				USHORT handshake_length_2;
 
@@ -20132,14 +20136,21 @@ bool GetSniNameFromSslPacket(UCHAR *packet_buf, UINT packet_size, char *sni, UIN
 															if (ReadBuf(buf2, &ext_length, sizeof(USHORT)) == sizeof(USHORT))
 															{
 																UCHAR *ext_buf;
+																UINT ext_size;
 
 																ext_length = Endian16(ext_length);
 
-																ext_buf = Malloc(ext_length);
-
-																if (ReadBuf(buf2, ext_buf, ext_length) == ext_length)
+																ext_size = ext_length;
+																if (truncated)
 																{
-																	BUF *ebuf = NewBufFromMemory(ext_buf, ext_length);
+																	ext_size = MIN(ext_size, ReadBufRemainSize(buf2));
+																}
+
+																ext_buf = Malloc(ext_size);
+
+																if (ReadBuf(buf2, ext_buf, ext_size) == ext_size)
+																{
+																	BUF *ebuf = NewBufFromMemory(ext_buf, ext_size);
 
 																	while (ret == false)
 																	{
