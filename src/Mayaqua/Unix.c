@@ -2749,12 +2749,26 @@ UINT UnixService(int argc, char *argv[], char *name, SERVICE_FUNCTION *start, SE
 		// Start a child process
 		// Restart if the child process didn't exit properly
 
+#if defined(UNIX_LINUX) && !defined(ANDROID)
+		// A Go shared library starts threads before main. A fork-only worker
+		// loses those threads, so restart the runtime in the supervised child.
+		bool restart_runtime = getenv("SE_AWG_SERVER") != NULL || getenv("SE_AWG_CLIENT") != NULL;
+#endif
+
 RESTART_PROCESS:
 		pid = fork();
 		if ((int)pid != -1)
 		{
 			if (pid == 0)
 			{
+				#if defined(UNIX_LINUX) && !defined(ANDROID)
+				if (restart_runtime)
+				{
+					char *child_args[] = {argv[0], UNIX_SVC_ARG_START, UNIX_SVC_ARG_FOREGROUND, NULL};
+					execv("/proc/self/exe", child_args);
+					_exit(127);
+				}
+#endif
 				// Run the main process
 				UnixServiceMain(argc, argv, name, start, stop);
 			}

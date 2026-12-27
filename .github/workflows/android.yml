@@ -36,6 +36,32 @@ jobs:
     - name: Install Android NDK ${{ env.ANDROID_NDK_VERSION }}
       run: yes | ${ANDROID_HOME}/cmdline-tools/latest/bin/sdkmanager "ndk;${{ env.ANDROID_NDK_VERSION }}" >/dev/null
 
+    - uses: actions/setup-go@v5
+      with:
+        go-version: '1.25.x'
+        cache: false
+    - uses: actions/checkout@v4
+      with:
+        repository: amnezia-vpn/amneziawg-go
+        ref: 1015ffbe5c7c17b1911521bdd9c8f63b8bfc5c11
+        path: awg-src
+        persist-credentials: false
+    - name: Cross-compile the in-process AWG transport
+      run: |
+        set -eu
+        abi=${{ matrix.abi }}
+        case "$abi" in
+          arm64-v8a) export GOARCH=arm64; target=aarch64-linux-android ;;
+          x86_64) export GOARCH=amd64; target=x86_64-linux-android ;;
+          armeabi-v7a) export GOARCH=arm GOARM=7; target=armv7a-linux-androideabi ;;
+        esac
+        export GOOS=android CGO_ENABLED=1
+        export CC="$ANDROID_HOME/ndk/$ANDROID_NDK_VERSION/toolchains/llvm/prebuilt/linux-x86_64/bin/${target}24-clang"
+        mkdir -p "android-awg/$abi" awg-src/seembedded
+        cp src/EmbeddedAWG/*.go awg-src/seembedded/
+        cd awg-src
+        go build -buildmode=c-shared -ldflags '-extldflags=-Wl,-z,max-page-size=16384,-soname,libseawg.so' -o "../android-awg/$abi/libseawg.so" ./seembedded
+
     - name: Check vcpkg availability
       run: test -d "$VCPKG_INSTALLATION_ROOT" && test -x "$VCPKG_INSTALLATION_ROOT/vcpkg"
 
@@ -99,6 +125,13 @@ jobs:
           -Pvcpkg.root="$VCPKG_INSTALLATION_ROOT" \
           -Pvcpkg.triplet=${{ matrix.triplet }}
 
+    - name: Verify native AWG library in each APK
+      working-directory: SoftEtherVPN-Android
+      run: |
+        for variant in debug release; do
+          unzip -Z1 "app/build/outputs/apk/$variant/app-$variant.apk" | grep -Fx 'lib/${{ matrix.abi }}/libseawg.so'
+        done
+
     # "Is the signing key stable across runs?" has to be answerable from the log,
     # not by comparing artifacts by hand. Both APKs are reported: the release one
     # answers that question, and the debug one shows the Android debug key, which
@@ -129,3 +162,41 @@ jobs:
       with:
         name: softether-android-debug-${{ matrix.abi }}
         path: SoftEtherVPN-Android/app/build/outputs/apk/debug/app-debug.apk
+
+    - name: Launch AWG client on an Android emulator
+      if: matrix.abi == 'x86_64'
+      timeout-minutes: 12
+      shell: bash
+      run: |
+        set -eu
+        export PATH="$ANDROID_HOME/emulator:$ANDROID_HOME/platform-tools:$ANDROID_HOME/cmdline-tools/latest/bin:$PATH"
+        sudo setfacl -m "u:$USER:rw" /dev/kvm
+        rm -rf "$GITHUB_WORKSPACE/build-host" "$GITHUB_WORKSPACE/SoftEtherVPN-Android/app/.cxx"
+        df -h /
+        sdkmanager "platform-tools" "emulator" "system-images;android-35;google_apis;x86_64" >/dev/null
+        export ANDROID_AVD_HOME="$RUNNER_TEMP/avd"
+        mkdir -p "$ANDROID_AVD_HOME"
+        avdmanager create avd --name test35 --device pixel_6 --path "$ANDROID_AVD_HOME/test35.avd" --package "system-images;android-35;google_apis;x86_64" --force </dev/null
+        test -s "$ANDROID_AVD_HOME/test35.avd/config.ini"
+        printf 'avd.ini.encoding=UTF-8\npath=%s\ntarget=android-35\n' "$ANDROID_AVD_HOME/test35.avd" > "$ANDROID_AVD_HOME/test35.ini"
+        emulator -list-avds | grep -Fx test35
+        emulator -avd test35 -no-window -no-snapshot -no-audio -gpu swiftshader -memory 2048 -cores 2 -partition-size 2048 -no-boot-anim >"$RUNNER_TEMP/emulator.log" 2>&1 &
+        emulator_pid=$!
+        trap 'tail -n 65 "$RUNNER_TEMP/emulator.log"; adb emu kill || true' EXIT
+        adb start-server
+        for i in {1..90}; do
+          kill -0 "$emulator_pid" || exit 1
+          if adb get-state 2>/dev/null | grep -q device; then break; fi
+          sleep 2
+        done
+        timeout 30 adb wait-for-device
+        for i in {1..120}; do
+          if adb shell getprop sys.boot_completed | grep -q 1; then break; fi
+          sleep 2
+        done
+        adb shell input keyevent 82
+        adb install SoftEtherVPN-Android/app/build/outputs/apk/debug/app-debug.apk
+        adb shell am start -W -n org.softether.android/.MainActivity
+        sleep 8
+        adb shell pidof org.softether.android || { adb logcat -b crash -d; exit 1; }
+        adb shell dumpsys activity activities | grep -E '(ResumedActivity|topResumedActivity).*org.softether.android'

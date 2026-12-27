@@ -6,6 +6,7 @@
 // Listener module
 
 #include "Listener.h"
+#include "EmbeddedAWG.h"
 
 #include "Cedar.h"
 #include "Connection.h"
@@ -762,6 +763,11 @@ void ListenerThread(THREAD *thread, void *param)
 	// Main loop
 	switch (r->Protocol)
 	{
+#ifdef SE_EMBEDDED_AWG
+	case LISTENER_AWG:
+		SeAwgListen(r);
+		break;
+#endif
 	case LISTENER_TCP:
 	case LISTENER_INPROC:
 	case LISTENER_RUDP:
@@ -1001,6 +1007,9 @@ LISTENER *NewListenerEx5(CEDAR *cedar, UINT proto, UINT port, THREAD_PROC *proc,
 	// Check the protocol number
 	if (proto != LISTENER_TCP && proto != LISTENER_INPROC &&
 		proto != LISTENER_RUDP && proto != LISTENER_ICMP && proto != LISTENER_DNS &&
+#ifdef SE_EMBEDDED_AWG
+		proto != LISTENER_AWG &&
+#endif
 		proto != LISTENER_REVERSE)
 	{
 		return NULL;

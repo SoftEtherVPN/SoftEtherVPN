@@ -1,0 +1,96 @@
+name: Embedded AWG transport
+on:
+  push:
+    branches: [embedded-awg31]
+  workflow_dispatch:
+permissions:
+  contents: read
+jobs:
+  native:
+    strategy:
+      fail-fast: false
+      matrix:
+        os: [ubuntu-24.04, windows-2022]
+    runs-on: ${{ matrix.os }}
+    timeout-minutes: 55
+    steps:
+      - uses: actions/checkout@v4
+        with:
+          persist-credentials: false
+      - uses: actions/setup-go@v5
+        with:
+          go-version: '1.25.x'
+          cache: false
+      - uses: actions/checkout@v4
+        with:
+          repository: amnezia-vpn/amneziawg-go
+          ref: 1015ffbe5c7c17b1911521bdd9c8f63b8bfc5c11
+          path: awg-src
+          persist-credentials: false
+      - name: Test real AWG peers and build the linked library
+        shell: bash
+        env:
+          CGO_ENABLED: '1'
+        run: |
+          set -euxo pipefail
+          mkdir -p awg-src/seembedded
+          cp src/EmbeddedAWG/*.go awg-src/seembedded/
+          cd awg-src
+          SE_AWG_TEST_DIR="$RUNNER_TEMP" go test -count=1 -timeout 60s -v ./seembedded
+          if [[ "$RUNNER_OS" == Windows ]]; then
+            go build -buildmode=c-shared -o seawg.dll ./seembedded
+          else
+            go build -buildmode=c-shared -ldflags '-extldflags=-Wl,-soname,libseawg.so' -o libseawg.so ./seembedded
+          fi
+      - run: git submodule update --init --depth 1 --jobs 4
+      - if: runner.os == 'Linux'
+        run: |
+          sudo apt-get update
+          sudo apt-get install -y libncurses-dev libssl-dev libsodium-dev libreadline-dev zlib1g-dev liblz4-dev libnl-genl-3-dev
+          cmake -S . -B build -DSE_EMBEDDED_AWG=ON -DSE_AWG_TESTS=ON -DSE_AWG_DIR="$PWD/awg-src" -DCMAKE_BUILD_TYPE=Release
+      - uses: actions/cache/restore@v4
+        if: runner.os == 'Windows'
+        with:
+          path: build/vcpkg_installed/
+          key: vcpkg-x64-windows-static
+      - name: Prime Meson license from its pinned GitHub revision
+        if: runner.os == 'Windows'
+        shell: pwsh
+        env:
+          GH_TOKEN: ${{ github.token }}
+        run: |
+          $dest = Join-Path $env:VCPKG_INSTALLATION_ROOT 'downloads'
+          New-Item -ItemType Directory -Force $dest | Out-Null
+          $file = Join-Path $dest 'meson-1.12.1-COPYING'
+          if (!(Test-Path $file)) {
+            $data = gh api 'repos/mesonbuild/meson/contents/COPYING?ref=70598bb7825f0f804fb31ec2795de5e79e7692a0' --jq '.content'
+            if ($LASTEXITCODE -eq 0) { [IO.File]::WriteAllBytes($file, [Convert]::FromBase64String(($data -join ''))) }
+          }
+          # vcpkg still verifies the upstream SHA512 before using the file.
+          exit 0
+      - if: runner.os == 'Windows'
+        shell: cmd
+        run: |
+          call "%ProgramFiles%\Microsoft Visual Studio\2022\Enterprise\VC\Auxiliary\Build\vcvars64.bat"
+          lib /nologo /machine:x64 /def:src\EmbeddedAWG\transport.def /out:awg-src\seawg.lib
+          cmake -S . -B build -A x64 -DSE_EMBEDDED_AWG=ON -DSE_AWG_TESTS=ON -DSE_AWG_DIR="%CD%/awg-src" -DCMAKE_TOOLCHAIN_FILE="%VCPKG_INSTALLATION_ROOT%/scripts/buildsystems/vcpkg.cmake" -DVCPKG_TARGET_TRIPLET=x64-windows-static
+      - run: cmake --build build --config Release --parallel 3 --target seawg_smoke
+      - name: Native Cedar socket round trip
+        timeout-minutes: 2
+        shell: bash
+        run: |
+          set -eu
+          export SE_AWG_SERVER="$RUNNER_TEMP/server.json" SE_AWG_CLIENT="$RUNNER_TEMP/client.json"
+          if [[ "$RUNNER_OS" == Windows ]]; then
+            ./build/Release/seawg_smoke.exe
+          else
+            ./build/seawg_smoke
+          fi
+      - run: cmake --build build --config Release --parallel 3
+      - run: python -m unittest discover -s tools/softether-modes -v
+      - name: Authenticate to an isolated Virtual Hub
+        if: runner.os == 'Linux'
+        timeout-minutes: 8
+        run: |
+          sudo modprobe tun || test -c /dev/net/tun
+          sudo unshare --net bash src/EmbeddedAWG/hub-test.sh "$RUNNER_TEMP"

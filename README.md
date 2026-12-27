@@ -1,4 +1,8 @@
-# SoftEther VPN
+# SoftEther VPN — embedded AWG branch
+
+[Native transport and build instructions](src/EmbeddedAWG/README.md) · [Windows panel, SSTP and Zeptun](tools/softether-modes/README.md)
+
+This branch adds an experimental in-process AmneziaWG 3.1 transport to the Cedar client and server. Enable SE_EMBEDDED_AWG at build time. The protected account refuses a plain connection when support is absent. Android uses the embedded library in the AWG-enabled APKs. Regional network tests remain pending.
 
 ||Badges|
 |---|---|

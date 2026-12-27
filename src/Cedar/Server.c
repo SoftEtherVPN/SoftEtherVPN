@@ -6,6 +6,7 @@
 // VPN Server module
 
 #include "Server.h"
+#include "EmbeddedAWG.h"
 
 #include "Admin.h"
 #include "AzureClient.h"
@@ -10948,6 +10949,14 @@ SERVER *SiNewServerEx(bool bridge, bool in_client_inner_server, bool relay_serve
 	// Start a in-processlistener 
 	inproc = NewListener(s->Cedar, LISTENER_INPROC, 0);
 	ReleaseListener(inproc);
+
+#ifdef SE_EMBEDDED_AWG
+	if (!s->Cedar->Bridge && SeAwgStart())
+	{
+		LISTENER *awg = NewListener(s->Cedar, LISTENER_AWG, 0);
+		ReleaseListener(awg);
+	}
+#endif
 
 	// Start a listener for Azure
 	if (s->AzureClient != NULL)

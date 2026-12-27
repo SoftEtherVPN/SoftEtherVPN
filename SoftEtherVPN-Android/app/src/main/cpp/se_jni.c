@@ -28,6 +28,10 @@
 #include "Cedar/VLanAndroid.h"
 
 #include "se_cfg.h"
+#ifdef SE_EMBEDDED_AWG
+extern int SeAwgLoadClient(char *path);
+extern void SeAwgStop(int server);
+#endif
 
 #define DEF_PORT				5555
 #define DEF_RETRY				3
@@ -567,7 +571,7 @@ Java_org_softether_android_SeNative_nativeAddCaCert(JNIEnv *env, jobject thiz, j
 // is decided here, from what the profile asks for and what the caches hold.
 JNIEXPORT jlong JNICALL
 Java_org_softether_android_SeNative_nativeConnect(JNIEnv *env, jobject thiz, jstring cfg_j,
-	jboolean reuse_iface)
+	jboolean reuse_iface, jstring awg_path)
 {
 	char *cfg;
 	CLIENT_OPTION option;
@@ -687,6 +691,26 @@ Java_org_softether_android_SeNative_nativeConnect(JNIEnv *env, jobject thiz, jst
 	// profile's NumRetry/RetryInterval itself, so the C session performs exactly
 	// one connect/login attempt per session.
 	option.NumRetry = 0;
+	if (UniStrCmpi(option.AccountName, L"SE-Obfuscated") == 0)
+	{
+		bool ready = false;
+#ifdef SE_EMBEDDED_AWG
+		if (awg_path && acc->CheckServerCert && acc->ServerCert != NULL &&
+			option.ProxyType == PROXY_DIRECT && IsEmptyStr(option.HintStr))
+		{
+			char *path = SeGetStr(env, awg_path);
+			ready = SeAwgLoadClient(path) != 0;
+			Free(path);
+		}
+#endif
+		if (!ready)
+		{
+			CiFreeAccount(acc);
+			return 0;
+		}
+		option.NoUdpAcceleration = true;
+		option.UseEncrypt = true;
+	}
 
 	Debug("connect: %s:%u hub=%s user=%s authtype=%u enc=%s cmp=%s dhcp=%s v4=%s v6=%s mode6=%s cert=%s pinned=%s",
 		option.Hostname, option.Port,
@@ -1463,6 +1487,9 @@ Java_org_softether_android_SeNative_nativeDisconnect(JNIEnv *env, jobject thiz, 
 		return;
 	}
 	g_v = NULL;
+#ifdef SE_EMBEDDED_AWG
+	SeAwgStop(0);
+#endif
 
 	// Wake a pending DHCP wait in the pump thread before touching the session
 	VLanAndroidAbortDhcp(v);
@@ -1485,4 +1512,15 @@ Java_org_softether_android_SeNative_nativeDisconnect(JNIEnv *env, jobject thiz, 
 	VLanAndroidFree(v);
 
 	pthread_mutex_unlock(&g_lock);
+}
+
+JNIEXPORT jint JNICALL
+Java_org_softether_android_SeNative_nativeRefreshAwg(JNIEnv *env, jobject thiz)
+{
+#ifdef SE_EMBEDDED_AWG
+    extern int SeAwgRefresh(void);
+    return SeAwgRefresh();
+#else
+    return 0;
+#endif
 }

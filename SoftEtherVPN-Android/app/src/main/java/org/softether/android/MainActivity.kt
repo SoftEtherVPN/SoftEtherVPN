@@ -1,5 +1,6 @@
 package org.softether.android
 
+import kotlinx.coroutines.launch
 import android.content.Context
 import android.content.Intent
 import android.net.VpnService
@@ -72,6 +73,53 @@ private fun App() {
     var showConfig by rememberSaveable { mutableStateOf(false) }
     var profilesMenu by remember { mutableStateOf(false) }
     var showAppPicker by remember { mutableStateOf(false) }
+
+    val scope = androidx.compose.runtime.rememberCoroutineScope()
+    val keyFile = java.io.File(context.noBackupFilesDir, "embedded-awg.json")
+    var importing by remember { mutableStateOf(false) }
+    val awgImport = rememberLauncherForActivityResult(ActivityResultContracts.OpenDocument()) { uri ->
+        if (uri != null && !vm.busy && !vm.sessionAlive && !importing) {
+            importing = true
+            scope.launch {
+                val ok = kotlinx.coroutines.withContext(kotlinx.coroutines.Dispatchers.IO) {
+                    runCatching {
+                        val bytes = requireNotNull(context.contentResolver.openInputStream(uri)).use { input ->
+                            val buf = ByteArray(65537)
+                            var n = 0
+                            while (n < buf.size) {
+                                val k = input.read(buf, n, buf.size - n)
+                                if (k < 0) break
+                                require(k > 0)
+                                n += k
+                            }
+                            require(n in 1..65536)
+                            buf.copyOf(n)
+                        }
+                        val obj = org.json.JSONObject(String(bytes, Charsets.UTF_8))
+                        for (k in listOf("PrivateKey", "PeerKey", "HeaderProtectionKey")) {
+                            require(obj.getString(k).matches(Regex("[0-9a-fA-F]{64}")))
+                        }
+                        for (k in listOf("Local", "Peer", "Endpoint")) require(obj.getString(k).isNotBlank())
+                        require(obj.getInt("Port") in 1..65535)
+                        for (k in listOf("s1","s2","s3","s4")) require(obj.getJSONObject("Settings").getInt(k) in 12..256)
+                        val file = android.util.AtomicFile(keyFile)
+                        val out = file.startWrite()
+                        try {
+                            out.write(bytes)
+                            file.finishWrite(out)
+                        } catch (e: Exception) {
+                            file.failWrite(out)
+                            throw e
+                        } finally { bytes.fill(0) }
+                    }.isSuccess
+                }
+                importing = false
+                android.widget.Toast.makeText(context,
+                    if (ok) "AWG profile saved for SE-Obfuscated" else "Cannot import AWG client JSON",
+                    android.widget.Toast.LENGTH_LONG).show()
+            }
+        }
+    }
 
     val importLauncher = rememberLauncherForActivityResult(
         ActivityResultContracts.OpenDocument()
@@ -201,12 +249,20 @@ private fun App() {
                         )
                     }
 
+                    Row {
+                        TextButton(enabled = !vm.busy && !vm.sessionAlive && !importing,
+                            onClick = { awgImport.launch(arrayOf("*/*")) }) { Text("Import AWG 3.1") }
+                        TextButton(enabled = !vm.busy && !vm.sessionAlive && !importing,
+                            onClick = { android.util.AtomicFile(keyFile).delete()
+                                android.widget.Toast.makeText(context, "Local AWG profile removed", android.widget.Toast.LENGTH_SHORT).show()
+                            }) { Text("Remove AWG") }
+                    }
                     Row(
                         modifier = Modifier.fillMaxWidth(),
                         horizontalArrangement = Arrangement.spacedBy(8.dp),
                     ) {
                         Button(
-                            enabled = !vm.busy,
+                            enabled = !vm.busy && !importing,
                             onClick = {
                                 vm.savePrefs()
                                 val prep = VpnService.prepare(context)

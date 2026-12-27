@@ -1,0 +1,66 @@
+# Embedded AmneziaWG 3.1 transport for Cedar
+
+Experimental Linux server and Windows x64 client. The internal adapter links the [pinned AmneziaWG engine](https://github.com/amnezia-vpn/amneziawg-go/tree/1015ffbe5c7c17b1911521bdd9c8f63b8bfc5c11) into the SoftEther process. The library owns its UDP sockets, keys, timers and userspace network stack. No separate AWG application, kernel interface, external SOCKS endpoint or Python forwarding service is used for this transport.
+
+Cedar uses NewTcpPair for local socket compatibility with its TLS code. Its stream runs through TCP in the in-memory AWG stack. The server accepts authenticated streams inside Cedar and dispatches them to TCPAccepted. TLS, client authentication and hub policies remain SoftEther operations. A 32 KiB upload and digest receipt precede TLS on each stream. Both peers need this branch. Standard AWG peers do not implement this preface. A receipt tests delivery to the peer only.
+
+## Build
+
+Use the [native workflow](../../.github/workflows/embedded-awg.yml) for the exact checkout, compiler flags and tests. Build the Go files as a package inside the pinned upstream module. Use Go 1.25, cgo and a C compiler. Windows uses an x64 MSVC import library generated from transport.def. Configure SoftEther with SE_EMBEDDED_AWG=ON and SE_AWG_DIR pointing to the compiled library directory. Install libseawg.so on the service library path or place seawg.dll next to the Windows executable. Protect those locations from unprivileged writes. If the build flag is off the reserved protected profile fails closed. Review the upstream licenses before distributing linked binaries.
+
+## Profile
+
+Configure absolute paths in the service environments: SE_AWG_SERVER for vpnserver, SE_AWG_CLIENT for vpnclient. On Linux use mode 0600. On Windows restrict the file ACL to the service identity and administrators. Restart services after changes. Clients select one server. Servers support either a legacy Peer and PeerKey pair or a Peers array. Never publish live profiles. These placeholders are intentionally invalid.
+
+Server:
+
+```json
+{
+ "Local":"10.77.0.1", "Peer":"10.77.0.2", "Port":443, "ListenPort":51820,
+ "PrivateKey":"SERVER_PRIVATE_HEX", "PeerKey":"CLIENT_PUBLIC_HEX",
+ "HeaderProtectionKey":"SHARED_HEADER_KEY_HEX",
+ "Settings":{"s1":"16","s2":"16","s3":"16","s4":"16","random_trailers":"true"}
+}
+```
+
+Client:
+
+```json
+{
+ "Local":"10.77.0.2", "Peer":"10.77.0.1", "Port":443, "Endpoint":"192.0.2.1:51820",
+ "PrivateKey":"CLIENT_PRIVATE_HEX", "PeerKey":"SERVER_PUBLIC_HEX",
+ "HeaderProtectionKey":"SHARED_HEADER_KEY_HEX",
+ "Settings":{"s1":"16","s2":"16","s3":"16","s4":"16","random_trailers":"true"}
+}
+```
+
+Supply existing AWG key material encoded as 64 hex characters per key. Use separate private keys, the opposite public key and a distinct shared header key. Replace the documentation endpoint with the actual public UDP endpoint. Keep a physical route for that endpoint when the VPN modifies the default gateway. Allow only the intended traffic on the server firewall. Keep the 3.1 cookie protections enabled. Settings are strings accepted by the pinned UAPI. See engine.go for the whitelist. Peer prefix sizes, headers and random trailers must agree.
+
+In the rebuilt VPN Client service create SE-Obfuscated with host 10.77.0.1, port 443, BindLocalIP 10.77.0.2, direct connection, no hints and a saved verified certificate. These addresses belong to the in-memory stack. Do not assign them to another adapter. Use one TCP connection initially to limit overhead. Check AccountStatusGet for the AmneziaWG 3.1 underlay. No silent downgrade occurs inside Cedar. Other ordinary SoftEther listeners remain independent. Missing or invalid server profiles leave the embedded listener unavailable.
+
+## Multi-user servers
+
+For two or more devices remove the top-level Peer and PeerKey keys from the server JSON and add the following property. Replace the placeholders with different public keys, and set each corresponding client Local address to its own Peer value.
+
+```json
+"Peers": [
+  {"Peer":"10.77.0.2","PeerKey":"CLIENT_A_PUBLIC_HEX"},
+  {"Peer":"10.77.0.3","PeerKey":"CLIENT_B_PUBLIC_HEX"}
+]
+```
+
+Each key gets exactly one private IPv4 /32. Duplicate addresses or keys invalidate the whole listener. Configure the matching shared header key and compatible settings on every device. AWG peers authorize the outer transport only. Each person still needs a Virtual Hub account and appropriate hub permissions. Remove a peer and restart the service to revoke its transport access.
+
+## Android
+
+Use the Android workflow APK for the device ABI. The workflow builds libseawg.so with the NDK from the same pinned revision as the desktop targets and checks both APK variants. A local build must provide android-awg/<ABI>/libseawg.so before configuring CMake. Builds without the library cannot use the reserved protected account.
+
+Import the standard SoftEther profile with AccountName SE-Obfuscated, the internal server Hostname, Port, BindLocalIP, CheckServerCert and a pinned ServerCert. In the app tap Import AWG 3.1 and select the client JSON. The app keeps one transport profile in private no-backup storage, separate from exported account CFGs. Disconnect before replacing or removing it. Remove AWG removes the local copy. Keep the original file secure. Inspired by [Lightway's network continuity](https://www.expressvpn.com/lightway), the app waits for a stable default network and asks the embedded AWG engine to rebind its outer UDP sockets after a switch or outage. It keeps the inner session if still alive. Normal reconnect logic handles expired sessions. No Lightway or NordWhisper protocol is included. Android uses its existing VpnService and excludes its own sockets from the VPN route.
+
+## Field verification
+
+Run against an authorized hub from the network under test. Record country, access type, APK or desktop revision and the test time without IP addresses, account identifiers or keys. Confirm the underlay and active hub session, then upload and download a test file within the hub and compare digests. Repeat after changing networks and after intentionally disconnecting the server. Verify that protected mode cannot fall back to the public endpoint. A CI loopback test does not measure internet performance in a particular country.
+
+## Scope of verification
+
+The Go tests create two in-process endpoints on loopback with ephemeral test keys. They exercise the upload check and stream data. Check CI results before deployment. The Linux integration job starts vpnserver and vpnclient inside an isolated network namespace, pins a temporary certificate and checks the underlay and the authenticated user in SessionList. Consult the corresponding job result. Android packaging does not establish device connectivity.
