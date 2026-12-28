@@ -2,25 +2,23 @@
 from concurrent.futures import ThreadPoolExecutor
 from pathlib import Path
 import subprocess
-import sys
 import tkinter as tk
 from tkinter import ttk
-from modes import MODES, connection_message
+from modes import MODES, connection_message, run_client
 import tun
 import sstp
 import threading
 
 
-def connect(mode, fields):
-    cmd = [sys.executable, str(Path(__file__).with_name('modes.py')), mode,
-           '--vpncmd', fields['vpncmd.exe']]
-    if mode == 'Adaptive' and fields['Allow direct'] is True:
-        cmd.append('--allow-direct')
+def connect(mode, fields, stop):
+    # Run in the panel worker. Killing a helper on a second timer can skip
+    # AccountDisconnect while the service keeps the account active.
     try:
-        result = subprocess.run(cmd, capture_output=True, timeout=70)
-    except (OSError, subprocess.TimeoutExpired):
-        raise RuntimeError('Connection command unavailable or timed out') from None
-    return connection_message(result.returncode, result.stdout)
+        selected = run_client(mode, Path(fields['vpncmd.exe']),
+                              mode == 'Adaptive' and fields['Allow direct'] is True, stop)
+    except (OSError, ValueError, subprocess.SubprocessError):
+        raise RuntimeError('Connection not confirmed. Check the vpncmd path and Client Manager.') from None
+    return connection_message(0, ('Selected ' + selected).encode())
 
 
 def main():
@@ -62,7 +60,7 @@ def main():
                                 values['Hub SOCKS5 IP'], values['Private destination CIDR'],
                                 int(values['SOCKS5 port']), stop, values['VPN interface index']))
         else:
-            task = pool.submit(connect, mode.get(), values)
+            task = pool.submit(connect, mode.get(), values, stop)
         status.set('Monitoring Zeptun and SOCKS path…' if use_tun else 'Requesting connection…')
         def poll():
             if not task.done():

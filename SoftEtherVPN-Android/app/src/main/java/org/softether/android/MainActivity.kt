@@ -265,8 +265,16 @@ private fun App() {
                         TextButton(enabled = !vm.busy && !vm.sessionAlive && !importing,
                             onClick = { awgImport.launch(arrayOf("*/*")) }) { Text("Import AWG 3.1") }
                         TextButton(enabled = !vm.busy && !vm.sessionAlive && !importing,
-                            onClick = { android.util.AtomicFile(keyFile).delete()
-                                android.widget.Toast.makeText(context, "Local AWG profile removed", android.widget.Toast.LENGTH_SHORT).show()
+                            onClick = {
+                                val removed = runCatching {
+                                    android.util.AtomicFile(keyFile).delete()
+                                    listOf("", ".bak", ".new").none { suffix ->
+                                        java.io.File(keyFile.path + suffix).exists()
+                                    }
+                                }.getOrDefault(false)
+                                android.widget.Toast.makeText(context,
+                                    if (removed) "Local AWG profile removed" else "Could not remove the entire AWG profile",
+                                    android.widget.Toast.LENGTH_SHORT).show()
                             }) { Text("Remove AWG") }
                     }
                     Row(

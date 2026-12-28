@@ -44,6 +44,7 @@ class Frontend(unittest.TestCase):
         child = Mock()
         child.poll.return_value = None
         stop = Mock()
+        stop.is_set.return_value = False
         stop.wait.return_value = False
         import pathlib
         with patch.object(tun, 'os') as system, patch.object(pathlib.Path, 'is_file', return_value=True), \
@@ -56,3 +57,12 @@ class Frontend(unittest.TestCase):
                 tun.run(str(pathlib.Path('zeptun.exe').absolute()), '10.0.0.2',
                         '10.0.0.1', '172.20.0.0/16', stop=stop)
             child.send_signal.assert_called_once()
+
+    def test_stop_before_and_during_check(self):
+        for early in (True, False):
+            stop = threading.Event()
+            if early:
+                stop.set()
+            with patch('subprocess.Popen') as launch:
+                tun.supervise([], stop, stop.set)
+                launch.assert_not_called()

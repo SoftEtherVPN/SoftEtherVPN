@@ -30,6 +30,12 @@ class DatagramRecovery(unittest.IsolatedAsyncioTestCase):
                 loop.sock_sendto.assert_awaited_once()
 
     async def test_route_recovers_in_same_association(self):
+        await self.check_recovery(False)
+
+    async def test_reopened_client_after_failed_first_packet(self):
+        await self.check_recovery(True)
+
+    async def check_recovery(self, reopen):
         loop = asyncio.get_running_loop()
         original = loop.sock_sendto
         reader = asyncio.StreamReader()
@@ -49,7 +55,7 @@ class DatagramRecovery(unittest.IsolatedAsyncioTestCase):
                 raise OSError(errno.ENETUNREACH, 'temporary route loss')
             return await original(sock, data, dest)
 
-        with udp() as client, udp() as server, patch.object(loop, 'sock_sendto', route):
+        with udp() as first, udp() as client, udp() as server, patch.object(loop, 'sock_sendto', route):
             task = asyncio.create_task(associate(
                 reader, writer, ipaddress.ip_network('127.0.0.1/32'), bytes(6), udp))
             try:
@@ -59,7 +65,7 @@ class DatagramRecovery(unittest.IsolatedAsyncioTestCase):
                     bound = ('127.0.0.1', int.from_bytes(reply[-2:], 'big'))
                     header = bytes([0, 0, 0, 1, 127, 0, 0, 1])
                     header += server.getsockname()[1].to_bytes(2, 'big')
-                    await original(client, header + b'lost', bound)
+                    await original(first if reopen else client, header + b'lost', bound)
                     await original(client, header + b'next', bound)
                     data, origin = await loop.sock_recvfrom(server, 100)
                     self.assertEqual(data, b'next')

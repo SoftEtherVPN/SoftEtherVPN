@@ -34,8 +34,9 @@ def check_path(source, proxy, port):
         if sock.getsockname()[0] != source:
             raise ConnectionError('SOCKS route does not use the specified SoftEther IP')
         sock.sendall(bytes([5, 1, 0]))
-        if sock.makefile('rb').read(2) != bytes([5, 0]):
-            raise ConnectionError('Expected SOCKS5 with no authentication inside the hub')
+        with sock.makefile('rb') as reply:
+            if reply.read(2) != bytes([5, 0]):
+                raise ConnectionError('Expected SOCKS5 with no authentication inside the hub')
 
 
 def run(exe, source, proxy, subnet, port=1080, stop=None, index=None):
@@ -61,7 +62,11 @@ def run(exe, source, proxy, subnet, port=1080, stop=None, index=None):
 
 
 def supervise(args, stop, check):
+    if stop.is_set():
+        return
     check()
+    if stop.is_set():
+        return
     child = subprocess.Popen(args, creationflags=subprocess.CREATE_NEW_PROCESS_GROUP)
     try:
         while child.poll() is None:

@@ -64,9 +64,10 @@ async def associate(reader, writer, subnet, request, create_socket):
                 dest = (str(ip),int.from_bytes(data[8:10],'big'))
                 if ip not in subnet or not dest[1]:
                     continue
-                client = peer
                 if not await send_packet(loop, remote, data[10:], dest):
                     continue
+                # A failed first send must not claim an unspecified client port.
+                client = peer
                 if len(targets) >= 128 and dest not in targets:
                     del targets[min(targets,key=targets.get)]
                 targets[dest] = time.monotonic()

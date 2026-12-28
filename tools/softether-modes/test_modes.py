@@ -43,3 +43,41 @@ class Modes(unittest.TestCase):
             with self.assertRaises(RuntimeError) as err:
                 connection_message(code, b'Selected Standard\nprivate-data')
             self.assertNotIn('private-data', str(err.exception))
+
+    def test_cancel_during_confirmation(self, sleep):
+        import threading
+        stop = threading.Event()
+        def invoke(action, account):
+            if action == 'AccountConnect':
+                stop.set()
+            return b'waiting'
+        run = Mock(side_effect=invoke)
+        with self.assertRaises(InterruptedError):
+            select('Adaptive', run, True, stop=stop)
+        self.assertEqual(run.call_args_list, [call('AccountConnect', 'SE-Obfuscated'),
+                                              call('AccountDisconnect', 'SE-Obfuscated')])
+
+    def test_cancel_before_fallback(self, sleep):
+        import threading
+        stop = threading.Event()
+        def invoke(action, account):
+            if action == 'AccountDisconnect':
+                stop.set()
+        run = Mock(side_effect=invoke)
+        with self.assertRaises(InterruptedError):
+            select('Adaptive', run, True, retries=0, stop=stop)
+        self.assertEqual(run.call_count, 2)
+
+    def test_command_timeout_cleanup(self, sleep):
+        import subprocess
+        run = Mock(side_effect=[subprocess.TimeoutExpired('vpncmd', 8), b''])
+        with self.assertRaises(subprocess.TimeoutExpired):
+            select('Adaptive', run, True)
+        self.assertEqual(run.call_args_list, [call('AccountConnect', 'SE-Obfuscated'),
+                                              call('AccountDisconnect', 'SE-Obfuscated')])
+
+    def test_failed_disconnect_blocks_fallback(self, sleep):
+        run = Mock(side_effect=[b'', b'waiting', OSError()])
+        with self.assertRaises(OSError):
+            select('Adaptive', run, True, retries=1)
+        self.assertEqual(run.call_count, 3)
