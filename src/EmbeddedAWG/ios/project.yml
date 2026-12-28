@@ -30,10 +30,6 @@ targets:
     sources:
       - PacketTunnelProvider.swift
       - PacketRelay.swift
-      - SessionOwner.c
-      - PacketChannel.c
-      - CedarAdapter.c
-      - ../../../SoftEtherVPN-Android/app/src/main/cpp/se_cfg.c
       - path: Native/hamcore.se2
         buildPhase: resources
     settings:
@@ -42,8 +38,6 @@ targets:
         PRODUCT_BUNDLE_IDENTIFIER: $(SE_APP_ID).Tunnel
         CODE_SIGN_ENTITLEMENTS: Tunnel.entitlements
         SWIFT_OBJC_BRIDGING_HEADER: SessionOwner.h
-        GCC_PREPROCESSOR_DEFINITIONS: "$(inherited) SE_IOS_PACKET_FLOW=1 SE_EMBEDDED_AWG=1"
-        HEADER_SEARCH_PATHS: "$(inherited) $(SRCROOT)/../.. $(SRCROOT)/../../../SoftEtherVPN-Android/app/src/main/cpp $(SRCROOT)/Native/include"
     info:
       path: Tunnel-Info.plist
       properties:
@@ -59,5 +53,13 @@ targets:
       - sdk: Security.framework
       - sdk: SystemConfiguration.framework
       - sdk: libresolv.tbd
+      - sdk: libiconv.tbd
       - sdk: libz.tbd
       - sdk: libc++.tbd
+schemes:
+  SoftEtherMobile:
+    build:
+      targets:
+        SoftEtherMobile: all
+    archive:
+      config: Release

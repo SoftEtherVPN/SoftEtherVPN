@@ -141,7 +141,7 @@ jobs:
 
   ios-archive:
     runs-on: macos-26
-    timeout-minutes: 35
+    timeout-minutes: 100
     steps:
       - uses: actions/checkout@v4
         with:
@@ -169,6 +169,31 @@ jobs:
           done
       - run: bash src/EmbeddedAWG/build-ios.sh "$PWD/awg-src" "$RUNNER_TEMP/SEAWG.xcframework"
       - run: plutil -lint "$RUNNER_TEMP/SEAWG.xcframework/Info.plist"
+
+      - name: Build Cedar and link unsigned iOS targets
+        shell: bash
+        run: |
+          set -euo pipefail
+          git submodule update --init --depth 1 --jobs 4
+          brew install xcodegen ninja libsodium
+          cmake -S . -B build-host -DCMAKE_BUILD_TYPE=Release -DOQS_ENABLE=OFF
+          cmake --build build-host --target hamcore-archive-build --parallel 3
+          ios="$PWD/src/EmbeddedAWG/ios"
+          mkdir -p "$ios/Native" "$RUNNER_TEMP/prefix"
+          cp build-host/hamcore.se2 "$ios/Native/"
+          mv "$RUNNER_TEMP/SEAWG.xcframework" "$ios/Native/"
+          for spec in iphoneos:arm64-ios iphonesimulator:arm64-ios-simulator; do
+            sdk=${spec%:*}
+            triplet=${spec#*:}
+            "$VCPKG_INSTALLATION_ROOT/vcpkg" install --triplet="$triplet" --x-install-root="$RUNNER_TEMP/deps"
+            ln -s "$RUNNER_TEMP/deps/$triplet" "$RUNNER_TEMP/prefix/$sdk"
+          done
+          bash "$ios/build-cedar.sh" "$RUNNER_TEMP/prefix"
+          cd "$ios"
+          xcodegen generate
+          for sdk in iphonesimulator iphoneos; do
+            xcodebuild -project SoftEtherMobile.xcodeproj -target SoftEtherMobile -configuration Release -sdk "$sdk" ARCHS=arm64 ONLY_ACTIVE_ARCH=YES CODE_SIGNING_ALLOWED=NO build
+          done
 
   freebsd:
     runs-on: ubuntu-24.04

@@ -4,21 +4,27 @@ Experimental source targets for iOS 15+ on arm64. The app imports a UTF-8
 SoftEther CFG and AWG client JSON for each manual launch. It passes both
 through the start options. They are not saved to VPN preferences. Starting
 from Settings without these files fails. Use a pinned SE-Obfuscated account
-with an explicit host, hub, port, direct connection and IPv4 DHCP. Only the
-negotiated hub subnet is included. IPv6 and DNS keep existing routes.
+with an explicit host, hub, port, direct connection and IPv4 DHCP or static IPv4.
+The default is split routing. The IPv4 default-route toggle requires a gateway
+and at least one hub DNS server. The first usable resolver is selected.
+IPv6, when requested by the profile, requires an assigned address and routes
+only the hub prefix. Other IPv6 traffic stays outside this tunnel. If the
+negotiated routes change, reconnect to install the new settings.
 
-## Native prerequisites
+## Experimental native build
 
-The XcodeGen project is not standalone. In this directory supply:
+Use an arm64 Mac with Xcode, XcodeGen, Ninja, CMake and initialized submodules.
+The ios-archive job in the embedded workflow contains the full unsigned build.
+From this directory create Native/ and supply:
 
 - Native/SEAWG.xcframework from the parent build-ios.sh script.
-- Native/SECedar.xcframework containing static Cedar, Mayaqua and their
-  dependencies for device and simulator. Compile VLanAndroid.c with
-  SE_IOS_PACKET_FLOW and Cedar with SE_EMBEDDED_AWG. Exclude PacketChannel.c,
-  CedarAdapter.c, SessionOwner.c and se_cfg.c from this archive since the
-  extension compiles them. Put required dependency headers in Native/include.
-  The cross-build for this archive is still outstanding.
-- Native/hamcore.se2 from the corresponding SoftEther build.
+- Native/hamcore.se2 from the corresponding host hamcore-archive-build target.
+- Run `bash build-cedar.sh /absolute/path/to/prefix`. The prefix contains
+  iphoneos and iphonesimulator directories with include/ and lib/ from
+  vcpkg arm64-ios and arm64-ios-simulator respectively. Each must contain
+  static OpenSSL and libsodium. The script packages Cedar, Mayaqua, hamcore,
+  the native session owner and packet bridge in Native/SECedar.xcframework.
+  Do not add these objects to the app a second time.
 
 Run `xcodegen generate`, open SoftEtherMobile.xcodeproj and choose your team
 and a registered SE_APP_ID for both targets. Provision both identifiers for
@@ -55,3 +61,12 @@ and packets encountering queue pressure are discarded. The POSIX test
 exercises framing, truncation, nonblocking I/O and closure. Run it with
 `cc -std=c11 PacketChannel.c channel_test.c -o channel_test && ./channel_test`.
 This does not test a signed extension or an authenticated mobile session.
+
+## Local development IPA
+
+After successful device linking, install the signing identity and profiles for
+the application and extension on the Mac. Set SE_TEAM_ID and SE_APP_ID and
+run `bash archive-ios.sh /absolute/ExportOptions.plist /absolute/new-output`.
+Use a development export plist. The script does not request provisioning
+changes or upload builds. Keep the output and signing configuration outside
+the checkout. CI builds unsigned targets only.

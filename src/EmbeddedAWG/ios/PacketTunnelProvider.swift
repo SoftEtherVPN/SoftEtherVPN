@@ -6,6 +6,8 @@ final class PacketTunnelProvider: NEPacketTunnelProvider {
     private let worker = DispatchQueue(label: "org.softether.session")
     private var epoch = 0
     private var starting: ((Error?) -> Void)?
+    private var default4 = false
+    private var routeKey: [String]?
     private var active = false
     private var closing = false
     private var stops: [() -> Void] = []
@@ -27,6 +29,7 @@ final class PacketTunnelProvider: NEPacketTunnelProvider {
                   SEIOSOpen(text, profile, archive) == 1 else {
                 completionHandler(POSIXError(.EINVAL)); return
             }
+            self.default4 = (options?["default4"] as? NSNumber)?.boolValue ?? false
             self.starting = completionHandler
             self.epoch += 1
             self.poll(self.epoch, deadline: .now() + 45)
@@ -37,7 +40,16 @@ final class PacketTunnelProvider: NEPacketTunnelProvider {
         guard token == epoch else { return }
         var ip = [CChar](repeating: 0, count: 16)
         var mask = ip
-        let status = SEIOSPoll(&ip, &mask)
+        var dns = ip
+        var v6 = [CChar](repeating: 0, count: 64)
+        var prefix = v6
+        var length: Int32 = 0
+        let status = SEIOSPoll(&ip, &mask, &dns, &v6, &prefix, &length, default4 ? 1 : 0)
+        let key = [String(cString: ip), String(cString: mask), String(cString: dns),
+                   String(cString: v6), String(cString: prefix), String(length)]
+        if let prior = routeKey, status != 1 || prior != key {
+            finish(POSIXError(.ENETRESET)); return
+        }
         if status < 0 || (active && status != 1) { finish(POSIXError(.ENETDOWN)); return }
         if !active && DispatchTime.now() >= deadline { finish(POSIXError(.ETIMEDOUT)); return }
         if status == 1 && starting != nil && !applying {
@@ -59,6 +71,20 @@ final class PacketTunnelProvider: NEPacketTunnelProvider {
             let settings = NEPacketTunnelNetworkSettings(tunnelRemoteAddress: "127.0.0.1")
             let v4 = NEIPv4Settings(addresses: [address], subnetMasks: [subnet])
             v4.includedRoutes = [NEIPv4Route(destinationAddress: String(cString: network), subnetMask: subnet)]
+            if default4 {
+                guard !key[2].isEmpty else { finish(POSIXError(.EINVAL)); return }
+                v4.includedRoutes = [NEIPv4Route.default()]
+                let resolver = NEDNSSettings(servers: [key[2]])
+                resolver.matchDomains = [""]
+                settings.dnsSettings = resolver
+            }
+            if length > 0 {
+                let bits6 = NSNumber(value: length)
+                let ipv6 = NEIPv6Settings(addresses: [key[3]], networkPrefixLengths: [bits6])
+                ipv6.includedRoutes = [NEIPv6Route(destinationAddress: key[4], networkPrefixLength: bits6)]
+                settings.ipv6Settings = ipv6
+            }
+            routeKey = key
             settings.ipv4Settings = v4
             settings.mtu = 1280
             applying = true
@@ -91,6 +117,7 @@ final class PacketTunnelProvider: NEPacketTunnelProvider {
                 self.starting?(error ?? POSIXError(.ECANCELED))
                 self.starting = nil
                 if self.active, let error = error { self.cancelTunnelWithError(error) }
+                self.routeKey = nil
                 self.active = false
                 self.applying = false
                 self.closing = false

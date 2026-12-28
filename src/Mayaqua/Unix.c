@@ -392,6 +392,9 @@ void UnixSetEnableKernelEspProcessing(bool b)
 // Run a command and return its result
 TOKEN_LIST *UnixExec(char *cmd)
 {
+#ifdef SE_IOS_EXTENSION
+	return NULL;
+#else
 	FILE *fp;
 	char tmp[MAX_SIZE];
 	char *ptr;
@@ -442,6 +445,7 @@ TOKEN_LIST *UnixExec(char *cmd)
 	FreeStrList(o);
 
 	return ret;
+#endif
 }
 
 // Initialize the Sleep for Solaris
@@ -1108,6 +1112,9 @@ bool UnixRunW(wchar_t *filename, wchar_t *arg, bool hide, bool wait)
 }
 bool UnixRun(char *filename, char *arg, bool hide, bool wait)
 {
+#ifdef SE_IOS_EXTENSION
+	return false;
+#else
 	TOKEN_LIST *t;
 	char **args;
 	UINT ret;
@@ -1188,6 +1195,7 @@ bool UnixRun(char *filename, char *arg, bool hide, bool wait)
 
 		return true;
 	}
+#endif
 }
 
 // Close the standard I/O
@@ -2449,6 +2457,9 @@ UINT UnixGetUID()
 // Start the service
 void UnixStartService(char *name)
 {
+#ifdef SE_IOS_EXTENSION
+	return;
+#else
 	char *svc_name, *svc_title;
 	char tmp[128];
 	INSTANCE *inst;
@@ -2522,11 +2533,15 @@ void UnixStartService(char *name)
 			}
 		}
 	}
+#endif
 }
 
 // Stop the Service
 void UnixStopService(char *name)
 {
+#ifdef SE_IOS_EXTENSION
+	return;
+#else
 	char *svc_name, *svc_title;
 	char tmp[128];
 	INSTANCE *inst;
@@ -2579,6 +2594,7 @@ void UnixStopService(char *name)
 	}
 
 	FreeSingleInstance(inst);
+#endif
 }
 
 // Handler of the stop signal to the process
@@ -2737,6 +2753,9 @@ void UnixUsage(char *name)
 // Main function of the UNIX service
 UINT UnixService(int argc, char *argv[], char *name, SERVICE_FUNCTION *start, SERVICE_FUNCTION *stop)
 {
+#ifdef SE_IOS_EXTENSION
+	return 1;
+#else
 	// Validate arguments
 	if (name == NULL || start == NULL || stop == NULL)
 	{
@@ -2808,6 +2827,7 @@ RESTART_PROCESS:
 	}
 
 	return 0;
+#endif
 }
 void UnixServiceMain(int argc, char *argv[], char *name, SERVICE_FUNCTION *start, SERVICE_FUNCTION *stop)
 {

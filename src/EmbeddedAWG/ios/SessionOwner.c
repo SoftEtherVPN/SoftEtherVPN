@@ -25,7 +25,7 @@ extern void SeAwgStop(int server);
 static CEDAR *core;
 static VLAN_ANDROID *nic;
 static int tun = -1;
-static bool loaded;
+static bool loaded, use6;
 
 void SEIOSClose(void)
 {
@@ -67,7 +67,7 @@ int SEIOSOpen(const char *cfg, const char *profile, const char *hamcore)
     }
     if (!SeCfgLoadAccount(cfg, &account, &net)) return 0;
     CLIENT_OPTION *opt = account->ClientOption;
-    if (!opt || !account->ClientAuth || !net.use_v4 || !net.dhcp ||
+    if (!opt || !account->ClientAuth || !net.use_v4 ||
         UniStrCmpi(opt->AccountName, L"SE-Obfuscated") != 0 ||
         !account->CheckServerCert || !account->ServerCert ||
         opt->ProxyType != PROXY_DIRECT || !IsEmptyStr(opt->HintStr) ||
@@ -85,7 +85,12 @@ int SEIOSOpen(const char *cfg, const char *profile, const char *hamcore)
     }
     nic->Account = account;
     VLanAndroidSetIPv4Enabled(nic, true);
-    VLanAndroidSetIPv6Enabled(nic, false);
+    if (!net.dhcp)
+        VLanAndroidSetStaticIPv4(nic, &net.ip, &net.mask, &net.gw, &net.dns1, &net.dns2);
+    use6 = net.use_v6;
+    VLanAndroidSetIPv6Enabled(nic, use6);
+    if (use6 && net.v6_static)
+        VLanAndroidSetStaticIPv6(nic, &net.v6ip, &net.s6_mask, &net.s6_gw, &net.s6_dns);
     StrCpy(opt->DeviceName, sizeof(opt->DeviceName), "SoftEther iOS");
     opt->NumRetry = 0;
     opt->MaxConnection = 1;
@@ -106,7 +111,7 @@ int SEIOSOpen(const char *cfg, const char *profile, const char *hamcore)
     return 1;
 }
 
-int SEIOSPoll(char *address, char *mask)
+int SEIOSPoll(char *address, char *mask, char *dns, char *ip6, char *network6, int *prefix6, int default4)
 {
     IP ip, subnet, gateway, dns1, dns2, server;
     UINT lease;
@@ -116,6 +121,22 @@ int SEIOSPoll(char *address, char *mask)
         !VLanAndroidGetIPv4Config(nic, &ip, &subnet, &gateway, &dns1, &dns2, &lease, &server))
         return 0;
     if (IsZeroIP(&ip) || IsZeroIP(&subnet)) return -1;
+    dns[0] = ip6[0] = network6[0] = 0;
+    *prefix6 = 0;
+    if (default4) {
+        if (IsZeroIP(&gateway)) return -1;
+        if (IsZeroIP(&dns1) && IsZeroIP(&dns2)) return -1;
+        IPToStr(dns, 16, IsZeroIP(&dns1) ? &dns2 : &dns1);
+    }
+    if (use6) {
+        IP addr6, prefix, mask6;
+        if (!VLanAndroidGetIPv6Config(nic, &addr6, &prefix, &mask6, NULL, NULL, NULL, NULL)
+            || IsZeroIP(&addr6)) return 0;
+        *prefix6 = (int)SubnetMaskToInt6(&mask6);
+        if (*prefix6 < 1 || *prefix6 > 128) return -1;
+        IPToStr6(ip6, 64, &addr6);
+        IPToStr6(network6, 64, &prefix);
+    }
     IPToStr(address, 16, &ip);
     IPToStr(mask, 16, &subnet);
     return 1;

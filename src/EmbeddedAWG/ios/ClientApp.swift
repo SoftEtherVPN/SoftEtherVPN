@@ -14,6 +14,7 @@ struct ConnectionView: View {
     @State private var profile: Data?
     @State private var selectingAccount = true
     @State private var picking = false
+    @State private var default4 = false
     @State private var busy = false
     @State private var problem = ""
     private var providerID: String { (Bundle.main.bundleIdentifier ?? "") + ".Tunnel" }
@@ -24,7 +25,9 @@ struct ConnectionView: View {
             Form {
                 Section("Session") {
                     Text(label)
-                    Text("Only the hub IPv4 subnet uses the VPN. Other traffic, IPv6 and DNS keep their existing routes.")
+                    Toggle("Route IPv4 and DNS through the hub", isOn: $default4)
+                        .disabled(!idle || busy)
+                    Text("By default only hub subnets use the VPN. IPv6 always uses the hub prefix only when enabled in the account. Other IPv6 traffic stays outside the VPN.")
                         .font(.footnote)
                 }
                 Section("Session files") {
@@ -117,7 +120,7 @@ struct ConnectionView: View {
             try await vpn.saveToPreferences()
             try await vpn.loadFromPreferences()
             guard let session = vpn.connection as? NETunnelProviderSession else { throw POSIXError(.EINVAL) }
-            try session.startTunnel(options: ["account": account as NSData, "transport": profile as NSData])
+            try session.startTunnel(options: ["account": account as NSData, "transport": profile as NSData, "default4": NSNumber(value: default4)])
             status = session.status
             problem = ""
         } catch { problem = "Cannot start the VPN. Check profiles and VPN permission." }
