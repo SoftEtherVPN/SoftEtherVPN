@@ -718,9 +718,8 @@ Java_org_softether_android_SeNative_nativeConnect(JNIEnv *env, jobject thiz, jst
 		option.UseEncrypt = true;
 	}
 
-	Debug("connect: %s:%u hub=%s user=%s authtype=%u enc=%s cmp=%s dhcp=%s v4=%s v6=%s mode6=%s cert=%s pinned=%s",
-		option.Hostname, option.Port,
-		option.HubName, auth.Username, auth.AuthType, option.UseEncrypt ? "true" : "false",
+	Debug("connect: authtype=%u enc=%s cmp=%s dhcp=%s v4=%s v6=%s mode6=%s cert=%s pinned=%s",
+		auth.AuthType, option.UseEncrypt ? "true" : "false",
 		option.UseCompress ? "true" : "false", dhcp ? "true" : "false",
 		use_v4 ? "true" : "false", use_v6 ? "true" : "false",
 		use_v6 ? (v6_static ? "static" : "ra") : "-",
@@ -745,12 +744,6 @@ Java_org_softether_android_SeNative_nativeConnect(JNIEnv *env, jobject thiz, jst
 		goto connect_failed;
 	}
 
-	{
-		char macstr[32];
-
-		MacToStr(macstr, sizeof(macstr), v->MacAddress);
-		Debug("connect: mac=%s%s", macstr, random_mac ? " (random per connect)" : "");
-	}
 
 	if (!dhcp)
 	{

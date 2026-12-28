@@ -39,7 +39,8 @@ jobs:
 
     - uses: actions/setup-go@v5
       with:
-        go-version: '1.25.x'
+        go-version: '>=1.26.12 <1.27.0'
+        check-latest: true
         cache: false
     - uses: ./.github/actions/checkout-awg
     - name: Cross-compile the in-process AWG transport

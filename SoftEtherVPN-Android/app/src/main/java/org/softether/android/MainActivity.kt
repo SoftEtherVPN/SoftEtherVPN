@@ -83,34 +83,46 @@ private fun App() {
             scope.launch {
                 val ok = kotlinx.coroutines.withContext(kotlinx.coroutines.Dispatchers.IO) {
                     runCatching {
-                        val bytes = requireNotNull(context.contentResolver.openInputStream(uri)).use { input ->
-                            val buf = ByteArray(65537)
+                        val buf = ByteArray(65537)
+                        try {
                             var n = 0
-                            while (n < buf.size) {
-                                val k = input.read(buf, n, buf.size - n)
-                                if (k < 0) break
-                                require(k > 0)
-                                n += k
+                            requireNotNull(context.contentResolver.openInputStream(uri)).use { input ->
+                                while (n < buf.size) {
+                                    val count = input.read(buf, n, buf.size - n)
+                                    if (count < 0) break
+                                    require(count > 0)
+                                    n += count
+                                }
                             }
                             require(n in 1..65536)
-                            buf.copyOf(n)
+                            val text = Charsets.UTF_8.newDecoder()
+                                .decode(java.nio.ByteBuffer.wrap(buf, 0, n)).toString()
+                            val parser = org.json.JSONTokener(text)
+                            val obj = parser.nextValue() as org.json.JSONObject
+                            require(parser.nextClean() == '\u0000' && '\u0000' !in text)
+                            for (k in listOf("PrivateKey", "PeerKey", "HeaderProtectionKey")) {
+                                val key = obj.get(k) as String
+                                require(key.matches(Regex("[0-9a-fA-F]{64}")) && key.any { it != '0' })
+                            }
+                            for (k in listOf("Local", "Peer", "Endpoint")) require((obj.get(k) as String).isNotBlank())
+                            require((obj.get("Port") as Int) in 1..65535)
+                            val settings = obj.getJSONObject("Settings")
+                            for (k in listOf("s1", "s2", "s3", "s4")) {
+                                val value = settings.get(k) as String
+                                require(value.matches(Regex("[0-9]{1,5}")) && value.toInt() in 12..256)
+                            }
+                            val file = android.util.AtomicFile(keyFile)
+                            val out = file.startWrite()
+                            try {
+                                out.write(buf, 0, n)
+                                file.finishWrite(out)
+                            } catch (e: Exception) {
+                                file.failWrite(out)
+                                throw e
+                            }
+                        } finally {
+                            buf.fill(0)
                         }
-                        val obj = org.json.JSONObject(String(bytes, Charsets.UTF_8))
-                        for (k in listOf("PrivateKey", "PeerKey", "HeaderProtectionKey")) {
-                            require(obj.getString(k).matches(Regex("[0-9a-fA-F]{64}")))
-                        }
-                        for (k in listOf("Local", "Peer", "Endpoint")) require(obj.getString(k).isNotBlank())
-                        require(obj.getInt("Port") in 1..65535)
-                        for (k in listOf("s1","s2","s3","s4")) require(obj.getJSONObject("Settings").getInt(k) in 12..256)
-                        val file = android.util.AtomicFile(keyFile)
-                        val out = file.startWrite()
-                        try {
-                            out.write(bytes)
-                            file.finishWrite(out)
-                        } catch (e: Exception) {
-                            file.failWrite(out)
-                            throw e
-                        } finally { bytes.fill(0) }
                     }.isSuccess
                 }
                 importing = false

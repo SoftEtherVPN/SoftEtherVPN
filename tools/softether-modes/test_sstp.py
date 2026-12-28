@@ -29,3 +29,21 @@ class Links(unittest.TestCase):
         with self.assertRaises(ValueError):
             install(Profile('vpn.example.org', 8443, name='Office'))
         self.assertEqual(call.call_count, 2)
+
+    def test_strict_profile_types(self):
+        for port in (True, 443.0, '443', None):
+            with self.assertRaises(ValueError):
+                Profile('vpn.example', port)
+        for link in (None, b'sstp://example.org'):
+            with self.assertRaises(ValueError):
+                parse(link)
+
+    def test_idna_identity(self):
+        for host in ('faß.example', 'ｖｐｎ.example', 'vpn。example', 'xn--a.example'):
+            with self.assertRaises(ValueError):
+                Profile(host)
+        self.assertEqual(parse('sstp://bücher.example').host, 'xn--bcher-kva.example')
+
+    def test_export_limit(self):
+        with self.assertRaises(ValueError):
+            Profile('vpn.example', username='😀' * 256).link()

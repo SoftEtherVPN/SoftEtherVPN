@@ -11,7 +11,7 @@ from urllib.parse import quote, unquote, urlsplit
 
 
 def clean(text, maximum):
-    if (len(text) > maximum or text != text.strip() or
+    if (not isinstance(text, str) or len(text) > maximum or text != text.strip() or
             any(unicodedata.category(c).startswith('C') for c in text)):
         raise ValueError('Invalid text length, whitespace or control character')
     return text
@@ -23,7 +23,13 @@ def host_name(host):
         return str(ipaddress.ip_address(host))
     except ValueError:
         pass
+    # Accept only DNS names that survive conversion without changing identity.
+    original = unicodedata.normalize('NFC', host).lower()
     host = host.encode('idna').decode('ascii').lower()
+    for source, label in zip(original.split('.'), host.split('.'), strict=True):
+        decoded = label.encode('ascii').decode('idna')
+        if not source.isascii() and decoded != source:
+            raise ValueError('Ambiguous international server name')
     if len(host) > 253 or not re.search('[a-z]', host.split('.')[-1]) or not all(
             re.fullmatch('[a-z0-9](?:[a-z0-9-]{0,61}[a-z0-9])?', label)
             for label in host.split('.')):
@@ -39,10 +45,10 @@ class Profile:
     name: str = ''
 
     def __post_init__(self):
-        if '%' in self.host:
+        if not isinstance(self.host, str) or '%' in self.host:
             raise ValueError('Scoped or escaped host not supported')
         object.__setattr__(self, 'host', host_name(self.host))
-        if not 1 <= self.port <= 65535:
+        if type(self.port) is not int or not 1 <= self.port <= 65535:
             raise ValueError('Invalid TCP port')
         if ':' in clean(self.username, 256):
             raise ValueError('Do not include a password')
@@ -53,7 +59,7 @@ class Profile:
         host = f'[{self.host}]' if ':' in self.host else self.host
         user = quote(self.username, safe='') + '@' if self.username else ''
         label = '#' + quote(self.name, safe='') if self.name else ''
-        return f'sstp://{user}{host}:{self.port}{label}'
+        return clean(f'sstp://{user}{host}:{self.port}{label}', 2048)
 
 
 def parse(link):
