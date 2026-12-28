@@ -66,3 +66,43 @@ Run against an authorized hub from the network under test. Record country, acces
 ## Scope of verification
 
 The Go tests create two in-process endpoints on loopback with ephemeral test keys. They exercise the upload check and stream data. Check CI results before deployment. The Linux integration job starts vpnserver and vpnclient inside an isolated network namespace, pins a temporary certificate and checks the underlay and the authenticated user in SessionList. Consult the corresponding job result. Android packaging does not establish device connectivity.
+
+## Experimental single-peer loss recovery
+
+Set top-level JSON `"AdaptiveFEC": true` **on both endpoints** before
+connecting. The default is off. Mixed settings cannot carry the initial
+upload. A server with multiple peers rejects this option. Use a matched
+pair for testing. Revert both profiles to disable it.
+
+This independent implementation takes inspiration from
+[Tsubasa](https://github.com/AFK-in-RL/tsubasa)'s focus on lossy paths.
+No Tsubasa source, library or handshake is used. AWG authenticates the
+entire repair frame. Inside AWG, IPv4 protocol 253 carries a 28-byte
+envelope and the intact IPv4 TCP data packet. ACK-only packets pass
+unchanged. One XOR parity frame covers eight data packets, switching
+to four for subsequent groups after a repeated TCP sequence/port tuple.
+That hint can be wrong. Parity is as long as the largest group member;
+12.5% and 25% are packet ratios, not bandwidth guarantees. A 16-group
+receive window allows reordering without holding the original packets.
+TCP handles additional losses and incomplete groups.
+
+Optional top-level `"PathMTU": 1400` supplies an outer budget (1280–9000).
+The stack subtracts fixed header allowances, S4 and alignment slack,
+then reserves the repair envelope if enabled. This is a sizing estimate,
+not path discovery. Variable padding and trailers can exceed the budget.
+
+Run `go test -v -count=1 -timeout 120s ./seembedded` in the prepared AWG
+module. Linux TestUploadLoopback logs 4 MiB upload throughput and combined
+process CPU time. TestRepairEmbedded checks rebind continuity. TestRepairLoss
+injects loss and reordering directly into the codec. Loopback measurements
+cannot predict an improvement on a particular network.
+
+Allocation and ARM portability ideas from Tsubasa PRs
+[#67](https://github.com/AFK-in-RL/tsubasa/pull/67) and
+[#68](https://github.com/AFK-in-RL/tsubasa/pull/68) are applied independently.
+The single-reader encoder reuses two fixed frame buffers. Its output expires
+on the next encode and is copied into the AWG read buffer before reuse.
+Go's standard subtle.XORBytes handles vectorization and tails. This codec
+only needs XOR, so no field multiplication or SHA-3-specific instructions
+are required. Run `go test -bench Repair -benchmem ./seembedded` on each
+target before drawing performance conclusions.

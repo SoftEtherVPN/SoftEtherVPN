@@ -22,7 +22,9 @@ func keys(t *testing.T) (string,string) {
  return hex.EncodeToString(key.Bytes()),hex.EncodeToString(key.PublicKey().Bytes())
 }
 
-func TestEmbedded(t *testing.T) {
+func TestEmbedded(t *testing.T) { testEmbedded(t,false) }
+func TestRepairEmbedded(t *testing.T) { testEmbedded(t,true) }
+func testEmbedded(t *testing.T, repair bool) {
  a,ap:=keys(t)
  b,bp:=keys(t)
  h,_:=keys(t)
@@ -33,7 +35,11 @@ func TestEmbedded(t *testing.T) {
  opts:=map[string]string{"s1":"16","s2":"16","s3":"16","s4":"16","random_trailers":"true"}
  server:=config{Local:"10.77.0.1",Peer:"10.77.0.2",PrivateKey:a,PeerKey:bp,HeaderProtectionKey:h,Port:443,ListenPort:uint16(port),Settings:opts}
  client:=config{Local:server.Peer,Peer:server.Local,PrivateKey:b,PeerKey:ap,HeaderProtectionKey:h,Port:443,Endpoint:"127.0.0.1:"+strconv.Itoa(port),Settings:opts}
- if dir:=os.Getenv("SE_AWG_TEST_DIR");dir!="" {
+ if repair {
+  server.AdaptiveFEC,client.AdaptiveFEC=true,true
+  server.PathMTU,client.PathMTU=1400,1400
+ }
+ if dir:=os.Getenv("SE_AWG_TEST_DIR");dir!="" && !repair {
   for name, profile:=range map[string]config{"server.json":server,"client.json":client} {
    data,err:=json.Marshal(profile)
    if err!=nil {t.Fatal(err)}

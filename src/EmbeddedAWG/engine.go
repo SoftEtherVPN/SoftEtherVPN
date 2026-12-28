@@ -28,6 +28,8 @@ import (
 type remote struct { Peer, PeerKey string }
 
 type config struct {
+ AdaptiveFEC bool
+ PathMTU int
  Peers []remote
  Local, Peer, PrivateKey, PeerKey, HeaderProtectionKey, Endpoint string
  Port, ListenPort uint16
@@ -108,8 +110,20 @@ func start(c config, server bool) (*engine,error) {
   put("allowed_ip",p.Peer+"/32")
  }
  if !server {put("endpoint",c.Endpoint)}
- tun, stack, err := netstack.CreateNetTUN([]netip.Addr{local},nil,1280)
+ mtu:=1280
+ if c.PathMTU!=0 {
+  if c.PathMTU<1280 || c.PathMTU>9000 {return nil,invalid}
+  s4,_:=strconv.Atoi(c.Settings["s4"])
+  // Reserve IPv6, UDP, AWG data overhead and alignment slack.
+  mtu=min(mtu,c.PathMTU-40-8-32-s4-16)
+ }
+ if c.AdaptiveFEC {
+  if len(peers)!=1 {return nil,invalid}
+  mtu-=frameHeader
+ }
+ tun, stack, err := netstack.CreateNetTUN([]netip.Addr{local},nil,mtu)
  if err!=nil {return nil,err}
+ if c.AdaptiveFEC {tun=&repairTun{Device:tun}}
  d:=device.NewDevice(tun,conn.NewStdNetBind(),device.NewLogger(device.LogLevelSilent,""))
  if d.IpcSet(b.String())!=nil || d.Up()!=nil {d.Close(); return nil,invalid}
  e:=&engine{authorized:authorized,dev:d,stack:stack,local:local,peer:netip.AddrPortFrom(peer,c.Port),ready:make(chan net.Conn),done:make(chan struct{})}
