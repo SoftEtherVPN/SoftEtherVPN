@@ -158,17 +158,28 @@ func obtain(role int) *engine {
  path:=os.Getenv([]string{"SE_AWG_CLIENT","SE_AWG_SERVER"}[role])
  return readProfile(path,role)
 }
+const maxProfileBytes = 65536
+
+func decodeProfile(r io.Reader) (config, error) {
+ var c config
+ data, err := io.ReadAll(io.LimitReader(r, maxProfileBytes+1))
+ defer clear(data)
+ if err != nil || len(data) > maxProfileBytes { return config{}, invalid }
+ dec := json.NewDecoder(bytes.NewReader(data))
+ dec.DisallowUnknownFields()
+ if dec.Decode(&c) != nil || dec.Decode(new(any)) != io.EOF { return config{}, invalid }
+ return c, nil
+}
+
 func readProfile(path string, role int) *engine {
  if !filepath.IsAbs(path) {return nil}
  f,err:=os.Open(path)
  if err!=nil {return nil}
  defer f.Close()
  info,err:=f.Stat()
- if err!=nil || !info.Mode().IsRegular() || info.Size()>65536 || (runtime.GOOS!="windows" && info.Mode().Perm()&0077!=0) {return nil}
- dec:=json.NewDecoder(f)
- dec.DisallowUnknownFields()
- var c config
- if dec.Decode(&c)!=nil || dec.Decode(new(any))!=io.EOF {return nil}
+ if err!=nil || !info.Mode().IsRegular() || info.Size()>maxProfileBytes || (runtime.GOOS!="windows" && info.Mode().Perm()&0077!=0) {return nil}
+ c,err:=decodeProfile(f)
+ if err!=nil {return nil}
  e,err:=start(c,role==1)
  if err!=nil {return nil}
  state.engines[role]=e

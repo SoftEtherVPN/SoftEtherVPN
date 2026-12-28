@@ -26,6 +26,7 @@ jobs:
     - uses: actions/checkout@v4
       with:
         submodules: true
+        persist-credentials: false
 
     - name: Set up JDK 17
       uses: actions/setup-java@v4
@@ -87,7 +88,7 @@ jobs:
     # release APK with the debug key, exactly as before this step existed.
     - name: Decode the release signing key (when the repository has one)
       env:
-        ANDROID_KEYSTORE_B64: ${{ secrets.ANDROID_KEYSTORE_B64 }}
+        ANDROID_KEYSTORE_B64: ${{ github.event_name == 'push' && secrets.ANDROID_KEYSTORE_B64 || '' }}
       run: |
         # Line breaks are stripped before decoding: base64 carrying CRLF newlines
         # decodes to a silently truncated file under GNU base64 -d (measured: a
@@ -106,9 +107,9 @@ jobs:
     - name: Assemble release and debug APKs (${{ matrix.abi }})
       working-directory: SoftEtherVPN-Android
       env:
-        SE_ANDROID_KEYSTORE_PASSWORD: ${{ secrets.ANDROID_KEYSTORE_PASSWORD }}
-        SE_ANDROID_KEY_ALIAS: ${{ secrets.ANDROID_KEY_ALIAS }}
-        SE_ANDROID_KEY_PASSWORD: ${{ secrets.ANDROID_KEY_PASSWORD }}
+        SE_ANDROID_KEYSTORE_PASSWORD: ${{ github.event_name == 'push' && secrets.ANDROID_KEYSTORE_PASSWORD || '' }}
+        SE_ANDROID_KEY_ALIAS: ${{ github.event_name == 'push' && secrets.ANDROID_KEY_ALIAS || '' }}
+        SE_ANDROID_KEY_PASSWORD: ${{ github.event_name == 'push' && secrets.ANDROID_KEY_PASSWORD || '' }}
       run: |
         export ANDROID_NDK_HOME="$ANDROID_HOME/ndk/${{ env.ANDROID_NDK_VERSION }}"
         chmod +x gradlew
@@ -119,6 +120,10 @@ jobs:
         ./gradlew assembleRelease assembleDebug --no-daemon --console=plain \
           -Pvcpkg.root="$VCPKG_INSTALLATION_ROOT" \
           -Pvcpkg.triplet=${{ matrix.triplet }}
+
+    - name: Remove temporary signing key
+      if: always()
+      run: rm -f "$RUNNER_TEMP/se-release.keystore"
 
     - name: Verify native AWG library in each APK
       working-directory: SoftEtherVPN-Android

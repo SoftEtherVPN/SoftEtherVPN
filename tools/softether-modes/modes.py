@@ -7,6 +7,14 @@ import time
 MODES = ('Standard', 'Performance', 'Obfuscated', 'Adaptive')
 
 
+def connection_message(code, output):
+    if not code:
+        for mode in ('Standard', 'Performance', 'Obfuscated'):
+            if output.strip() == ('Selected ' + mode).encode():
+                return 'Selected ' + mode + ' — verify session in Client Manager'
+    raise RuntimeError('Connection not confirmed. Check Client Manager.')
+
+
 async def pump(reader, writer):
     while data := await reader.read(65536):
         writer.write(data)
@@ -33,7 +41,7 @@ def select(mode, invoke, allow_direct=False, retries=20):
         invoke('AccountDisconnect', account)
         raise
     invoke('AccountDisconnect', account)
-    if mode == 'Adaptive' and allow_direct:
+    if mode == 'Adaptive' and allow_direct is True:
         invoke('AccountConnect', 'SE-Standard')
         return 'Standard'
     raise ConnectionError('No confirmed embedded AWG session. No direct fallback.')

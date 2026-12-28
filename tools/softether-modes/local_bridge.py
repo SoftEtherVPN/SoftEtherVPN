@@ -60,6 +60,23 @@ async def handle(reader, writer, subnet, dial, udp=None):
         writer.close()
 
 
+def limited_handler(subnet, dial, udp, limit=128):
+    active = 0
+
+    async def accept(reader, writer):
+        nonlocal active
+        if active >= limit:
+            writer.close()
+            return
+        active += 1
+        try:
+            await handle(reader, writer, subnet, dial, udp)
+        finally:
+            active -= 1
+
+    return accept
+
+
 async def run_local(source, index, subnet, launch, stop):
     if not 1 <= index < 2**32:
         raise ValueError('Enter the Windows SoftEther interface index')
@@ -76,7 +93,7 @@ async def run_local(source, index, subnet, launch, stop):
             raise
 
     async with await asyncio.start_server(
-            lambda r,w: handle(r,w,subnet,dial,lambda: outbound(source,index,socket.SOCK_DGRAM)), '127.0.0.1', 0) as listener:
+            limited_handler(subnet, dial, lambda: outbound(source, index, socket.SOCK_DGRAM)), '127.0.0.1', 0) as listener:
         local_port = listener.sockets[0].getsockname()[1]
         try:
             await asyncio.to_thread(launch, local_port, lambda: outbound(source,index).close())

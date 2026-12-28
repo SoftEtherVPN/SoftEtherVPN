@@ -5,7 +5,7 @@ import subprocess
 import sys
 import tkinter as tk
 from tkinter import ttk
-from modes import MODES
+from modes import MODES, connection_message
 import tun
 import sstp
 import threading
@@ -14,12 +14,13 @@ import threading
 def connect(mode, fields):
     cmd = [sys.executable, str(Path(__file__).with_name('modes.py')), mode,
            '--vpncmd', fields['vpncmd.exe']]
-    if mode == 'Adaptive' and fields['Allow direct']:
+    if mode == 'Adaptive' and fields['Allow direct'] is True:
         cmd.append('--allow-direct')
-    result = subprocess.run(cmd, capture_output=True, timeout=70)
-    if result.returncode:
-        raise RuntimeError((result.stderr or result.stdout).decode(errors='replace').strip()[-240:])
-    return result.stdout.decode(errors='replace').splitlines()[0] + ' — verify session in Client Manager'
+    try:
+        result = subprocess.run(cmd, capture_output=True, timeout=70)
+    except (OSError, subprocess.TimeoutExpired):
+        raise RuntimeError('Connection command unavailable or timed out') from None
+    return connection_message(result.returncode, result.stdout)
 
 
 def main():

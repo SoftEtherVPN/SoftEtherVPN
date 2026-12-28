@@ -29,3 +29,17 @@ class Modes(unittest.TestCase):
         with self.assertRaises(OSError):
             select('Adaptive', run, True)
         self.assertEqual(run.call_args, call('AccountDisconnect','SE-Obfuscated'))
+
+    def test_explicit_consent_only(self, sleep):
+        run = Mock(return_value=b'')
+        with self.assertRaises(ConnectionError):
+            select('Adaptive', run, 'false', 1)
+        self.assertNotIn(call('AccountConnect', 'SE-Standard'), run.call_args_list)
+
+    def test_panel_output(self, sleep):
+        from modes import connection_message
+        self.assertIn('Obfuscated', connection_message(0, b'Selected Obfuscated\r\n'))
+        for code in (0, 1):
+            with self.assertRaises(RuntimeError) as err:
+                connection_message(code, b'Selected Standard\nprivate-data')
+            self.assertNotIn('private-data', str(err.exception))

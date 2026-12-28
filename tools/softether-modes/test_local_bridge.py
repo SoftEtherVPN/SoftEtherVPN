@@ -59,3 +59,21 @@ class Bridge(unittest.IsolatedAsyncioTestCase):
                 self.assertEqual((await loop.sock_recvfrom(client,100))[0],header+b'pong')
                 w.close()
                 await w.wait_closed()
+
+    async def test_capacity_released_on_cancel(self):
+        from unittest.mock import Mock
+        from local_bridge import limited_handler
+        accept = limited_handler(None, None, None, limit=1)
+        first = asyncio.create_task(accept(asyncio.StreamReader(), Mock()))
+        await asyncio.sleep(0)
+        rejected = Mock()
+        await accept(asyncio.StreamReader(), rejected)
+        rejected.close.assert_called_once()
+        first.cancel()
+        with self.assertRaises(asyncio.CancelledError):
+            await first
+        reader = asyncio.StreamReader()
+        reader.feed_data(bytes([5, 1, 2]))
+        writer = Mock()
+        await accept(reader, writer)
+        writer.write.assert_called_once_with(bytes([5, 255]))
