@@ -17,6 +17,7 @@ var be = binary.BigEndian
 
 type block struct {
  id uint32
+ route uint64
  width, seen, length, longest int
  parity, complete bool
  data [maxInner]byte
@@ -37,6 +38,7 @@ type repairTun struct {
  recent [64]uint64
  cursor, boost int
  mu sync.Mutex
+ next int
  rx [16]block
 }
 
@@ -73,8 +75,8 @@ func (t *repairTun) encode(p []byte) []byte {
  for _,k:=range t.recent {
   if k==key {t.boost=32;break}
  }
- t.recent[t.cursor%len(t.recent)]=key
- t.cursor++
+ t.recent[t.cursor]=key
+ t.cursor=(t.cursor+1)%len(t.recent)
  b:=&t.tx
  if b.seen==0 {
   b.width=8
@@ -121,6 +123,7 @@ func sameRoute(p,f []byte) bool {
 func (t *repairTun) decode(f []byte) [][]byte {
  if len(f)<20 || f[0]!=0x45 || f[9]!=253 {return [][]byte{f}}
  if len(f)<frameHeader || len(f)>frameHeader+maxInner ||
+  be.Uint16(f[6:])&0x3fff!=0 ||
   int(be.Uint16(f[2:]))!=len(f) {return nil}
  id:=be.Uint32(f[20:])
  w,i:=int(f[24]),int(f[25])
@@ -128,11 +131,24 @@ func (t *repairTun) decode(f []byte) [][]byte {
  p:=f[frameHeader:]
  var out [][]byte
  if i<w {
-  if !sameRoute(p,f) {return nil}
+  if !sameRoute(p,f) || be.Uint16(f[26:])!=0 {return nil}
   out=append(out,p)
  } else if len(p)<41 {return nil}
- b:=&t.rx[id%16]
- if b.id!=id || b.width!=w {*b=block{id:id,width:w}}
+ // A late frame from group N must not reset an active group N+16.
+ // Use a bounded FIFO of distinct IDs; never compare wrapping IDs by age.
+ var b *block
+ for j:=range t.rx {
+  if t.rx[j].width!=0 && t.rx[j].id==id {
+   b=&t.rx[j]
+   break
+  }
+ }
+ if b==nil {
+  b=&t.rx[t.next]
+  t.next=(t.next+1)%len(t.rx)
+  *b=block{id:id,width:w,route:be.Uint64(f[12:])}
+ }
+ if b.width!=w || b.route!=be.Uint64(f[12:]) {return nil}
  if b.complete {return out}
  if i==w {
   if b.parity {return nil}

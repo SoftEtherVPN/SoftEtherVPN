@@ -75,3 +75,37 @@ func TestRepairReusableBuffers(t *testing.T) {
   if b.data!=[maxInner]byte{} {t.Fatalf("uncleared parity at length %d",n)}
  }
 }
+
+func TestRepairLateCollision(t *testing.T) {
+ tx,rx:=&repairTun{boost:32},&repairTun{}
+ tx.tx.id=16
+ var frames [4][]byte
+ for i:=range frames {frames[i]=bytes.Clone(tx.encode(sampleTCP(i)))}
+ rx.decode(frames[0])
+ rx.decode(frames[1])
+ // An old group with the same low bits used to destroy group 16.
+ old:=bytes.Clone(frames[0])
+ be.PutUint32(old[20:],0)
+ rx.decode(old)
+ for _,offset:=range []int{6,12,24,26} {
+  bad:=bytes.Clone(tx.pending)
+  bad[offset]^=1
+  if len(rx.decode(bad))!=0 {t.Fatal("invalid parity delivered")}
+ }
+ different:=bytes.Clone(tx.pending)
+ different[24],different[25]=8,8
+ rx.decode(different)
+ rx.decode(frames[2])
+ got:=rx.decode(tx.pending)
+ if len(got)!=1 || !bytes.Equal(got[0],sampleTCP(3)) {t.Fatal("lost active block")}
+}
+
+func TestRepairCounterWrap(t *testing.T) {
+ tx:=&repairTun{boost:32,cursor:63}
+ tx.tx.id=^uint32(0)
+ for i:=0;i<4;i++ {tx.encode(sampleTCP(i))}
+ if tx.cursor!=3 || tx.tx.id!=0 {t.Fatal("counter did not wrap")}
+ ack:=sampleTCP(0)[:40]
+ be.PutUint16(ack[2:],40)
+ if !bytes.Equal(tx.encode(ack),ack) || tx.tx.seen!=0 {t.Fatal("ACK changed encoder state")}
+}

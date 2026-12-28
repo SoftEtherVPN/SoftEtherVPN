@@ -123,7 +123,12 @@ func start(c config, server bool) (*engine,error) {
  }
  tun, stack, err := netstack.CreateNetTUN([]netip.Addr{local},nil,mtu)
  if err!=nil {return nil,err}
- if c.AdaptiveFEC {tun=&repairTun{Device:tun}}
+ if c.AdaptiveFEC {
+  // Avoid reusing a partially received block after a one-sided restart.
+  var seed [4]byte
+  if _,err:=rand.Read(seed[:]);err!=nil {tun.Close();return nil,err}
+  tun=&repairTun{Device:tun,tx:block{id:be.Uint32(seed[:])}}
+ }
  d:=device.NewDevice(tun,conn.NewStdNetBind(),device.NewLogger(device.LogLevelSilent,""))
  if d.IpcSet(b.String())!=nil || d.Up()!=nil {d.Close(); return nil,invalid}
  e:=&engine{authorized:authorized,dev:d,stack:stack,local:local,peer:netip.AddrPortFrom(peer,c.Port),ready:make(chan net.Conn),done:make(chan struct{})}
