@@ -1,9 +1,38 @@
 """IPv4 SOCKS5 UDP associations scoped to the loopback TCP session."""
 import asyncio
+import errno
 import ipaddress
 import socket
 import struct
 import time
+
+
+# Apply the distinction from SoftEther #2315 and #2284 to datagrams.
+# A route change may lose one packet without invalidating the socket.
+_PACKET_ERRORS = frozenset({
+    errno.ENETUNREACH, errno.EHOSTUNREACH, errno.EADDRNOTAVAIL,
+    errno.EMSGSIZE, errno.ENOBUFS, errno.EAGAIN, errno.EWOULDBLOCK,
+})
+
+
+# Winsock may return WSA codes instead of the corresponding POSIX errno.
+_WSA_PACKET_ERRORS = frozenset({10035, 10040, 10049, 10051, 10055, 10065})
+
+
+async def send_packet(loop, sock, payload, address):
+    for attempt in range(2):
+        try:
+            return await loop.sock_sendto(sock, payload, address) == len(payload)
+        except InterruptedError:
+            if attempt:
+                return False
+            await asyncio.sleep(0)
+        except OSError as exc:
+            if (exc.errno not in _PACKET_ERRORS
+                    and exc.errno not in _WSA_PACKET_ERRORS
+                    and getattr(exc, 'winerror', None) not in _WSA_PACKET_ERRORS):
+                raise
+            return False
 
 
 async def associate(reader, writer, subnet, request, create_socket):
@@ -36,10 +65,11 @@ async def associate(reader, writer, subnet, request, create_socket):
                 if ip not in subnet or not dest[1]:
                     continue
                 client = peer
+                if not await send_packet(loop, remote, data[10:], dest):
+                    continue
                 if len(targets) >= 128 and dest not in targets:
                     del targets[min(targets,key=targets.get)]
                 targets[dest] = time.monotonic()
-                await loop.sock_sendto(remote,data[10:],dest)
 
         async def receive():
             while True:
@@ -48,7 +78,7 @@ async def associate(reader, writer, subnet, request, create_socket):
                     continue
                 if len(data) <= 65497:
                     header = bytes([0,0,0,1])+socket.inet_aton(peer[0])+struct.pack('!H',peer[1])
-                    await loop.sock_sendto(local,header+data,client)
+                    await send_packet(loop, local, header + data, client)
 
         async with asyncio.TaskGroup() as group:
             sending = group.create_task(send())
@@ -56,3 +86,4 @@ async def associate(reader, writer, subnet, request, create_socket):
             await reader.read(1)
             sending.cancel()
             receiving.cancel()
+
