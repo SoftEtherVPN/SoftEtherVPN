@@ -82,7 +82,7 @@ jobs:
         run: |
           sudo apt-get update
           sudo apt-get install -y libncurses-dev libssl-dev libsodium-dev libreadline-dev zlib1g-dev liblz4-dev libnl-genl-3-dev
-          cmake -S . -B build -DSE_EMBEDDED_AWG=ON -DSE_AWG_TESTS=ON -DSE_AWG_DIR="$PWD/awg-src" -DCMAKE_BUILD_TYPE=Release
+          cmake -S . -B build -DSE_IOS_PACKET_FLOW=ON -DSE_EMBEDDED_AWG=ON -DSE_AWG_TESTS=ON -DSE_AWG_DIR="$PWD/awg-src" -DCMAKE_BUILD_TYPE=Release
       - if: runner.os == 'macOS'
         run: |
           brew install libsodium
@@ -152,6 +152,19 @@ jobs:
           check-latest: true
           cache: false
       - uses: ./.github/actions/checkout-awg
+      - name: Check packet relay for device and simulator
+        working-directory: src/EmbeddedAWG/ios
+        run: |
+          set -eu
+          cc -std=c11 -Wall -Wextra -Werror PacketChannel.c channel_test.c -o "$RUNNER_TEMP/channel_test"
+          "$RUNNER_TEMP/channel_test"
+          for sdk in iphoneos iphonesimulator; do
+            target=arm64-apple-ios15.0
+            if [[ "$sdk" == iphonesimulator ]]; then target+=-simulator; fi
+            root=$(xcrun --sdk "$sdk" --show-sdk-path)
+            xcrun --sdk "$sdk" clang -isysroot "$root" -target "$target" -fapplication-extension -fsyntax-only PacketChannel.c
+            xcrun --sdk "$sdk" swiftc -swift-version 5 -sdk "$root" -target "$target" -application-extension -typecheck -import-objc-header PacketChannel.h PacketRelay.swift
+          done
       - run: bash src/EmbeddedAWG/build-ios.sh "$PWD/awg-src" "$RUNNER_TEMP/SEAWG.xcframework"
       - run: plutil -lint "$RUNNER_TEMP/SEAWG.xcframework/Info.plist"
 

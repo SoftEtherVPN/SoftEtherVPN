@@ -51,3 +51,16 @@ if(SE_EMBEDDED_AWG AND SE_AWG_TESTS)
       "${SE_AWG_DIR}/seawg.dll" "$<TARGET_FILE_DIR:seawg_smoke>")
   endif()
 endif()
+
+# Compile the mobile L3 adapter without selecting Android's platform layer.
+# The POSIX host build lets CI check the interface against the real Cedar headers.
+option(SE_IOS_PACKET_FLOW "Build the packet channel for Network Extension" OFF)
+if(SE_IOS_PACKET_FLOW)
+  if(NOT UNIX OR ANDROID)
+    message(FATAL_ERROR "SE_IOS_PACKET_FLOW requires an Apple or POSIX test target")
+  endif()
+  target_compile_definitions(cedar PRIVATE SE_IOS_PACKET_FLOW)
+  target_sources(cedar PRIVATE
+    "${CMAKE_CURRENT_LIST_DIR}/ios/PacketChannel.c"
+    "${CMAKE_CURRENT_LIST_DIR}/ios/CedarAdapter.c")
+endif()

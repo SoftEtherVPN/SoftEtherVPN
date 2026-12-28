@@ -16,7 +16,7 @@ successful build or connectivity. Check the current commit's Actions logs.
 | FreeBSD amd64 | libseawg.so | VM with Go 1.26, Go peers and Cedar smoke |
 | Windows x64 / Win32 / ARM64 | seawg.dll and matching MSVC import library | Go peers and Cedar smoke |
 | Android arm64-v8a / armeabi-v7a / x86_64 | JNI and native library | separate Android workflow |
-| iOS / iPadOS arm64 | static transport archive only | XCFramework packaging for device and arm64 simulator |
+| iOS / iPadOS arm64 | transport archive and packet relay sources | XCFramework packaging and relay type checks for device and simulator |
 
 The macOS build uses the existing Cedar targets. This does not add a Mac
 virtual adapter, a macOS GUI or a Windows-style SSTP panel. Use a matching
@@ -30,8 +30,10 @@ the executable. The optional Zeptun panel remains Windows-specific.
 On Apple Silicon with Xcode, run
 `bash src/EmbeddedAWG/build-ios.sh "$PWD/awg-src" "$PWD/SEAWG.xcframework"`
 from the repository root with the pinned module checked out. This packages
-the Go transport only. A complete iOS client still needs a Cedar port,
-Network Extension packet tunnel, provisioning, signing and device tests.
+the Go transport only. The [packet relay](ios/README.md) connects a configured
+Cedar adapter to NEPacketTunnelFlow. A complete iOS client still needs the
+iOS Cedar build and session owner, provider and app targets, Network Extension
+entitlements, provisioning, signing and device tests.
 
 Go 1.26 does not provide c-shared for Solaris or FreeBSD arm64. Leave
 `SE_EMBEDDED_AWG` off there. No Windows Phone client is included.

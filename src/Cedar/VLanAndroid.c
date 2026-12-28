@@ -8,12 +8,12 @@
 // SoftEther hub's Ethernet segment is converted to IPv4 by the built-in
 // ARP / DHCP / IPv6 ND machinery of IPC.c.
 
-#ifdef UNIX_ANDROID
+#if defined(UNIX_ANDROID) || defined(SE_IOS_PACKET_FLOW)
 #include <unistd.h>
 #include <fcntl.h>
 #include <errno.h>
 #include <poll.h>
-#endif // UNIX_ANDROID
+#endif // Android or iOS packet flow
 
 #include "VLanAndroid.h"
 
@@ -26,7 +26,7 @@
 #include "Mayaqua/Encrypt.h"
 #include "Mayaqua/Tick64.h"
 
-#ifdef UNIX_ANDROID
+#if defined(UNIX_ANDROID) || defined(SE_IOS_PACKET_FLOW)
 
 
 // Prototypes
@@ -1656,4 +1656,4 @@ const UCHAR *VLanAndroidGetMacAddress(VLAN_ANDROID *v)
 	return v->MacAddress;
 }
 
-#endif	// UNIX_ANDROID
+#endif	// Android or iOS packet flow
