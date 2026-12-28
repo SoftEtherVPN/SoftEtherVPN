@@ -1,8 +1,42 @@
 # Embedded AmneziaWG 3.1 transport for Cedar
 
-Experimental Linux server and Windows x64 client. The internal adapter links the [pinned AmneziaWG engine](https://github.com/amnezia-vpn/amneziawg-go/tree/1015ffbe5c7c17b1911521bdd9c8f63b8bfc5c11) into the SoftEther process. The library owns its UDP sockets, keys, timers and userspace network stack. No separate AWG application, kernel interface, external SOCKS endpoint or Python forwarding service is used for this transport.
+Experimental Cedar transport. The internal adapter links the [pinned AmneziaWG engine](https://github.com/amnezia-vpn/amneziawg-go/tree/1015ffbe5c7c17b1911521bdd9c8f63b8bfc5c11) into the SoftEther process. The library owns its UDP sockets, keys, timers and userspace network stack. No separate AWG application, kernel interface, external SOCKS endpoint or Python forwarding service is used for this transport.
 
 Cedar uses NewTcpPair for local socket compatibility with its TLS code. Its stream runs through TCP in the in-memory AWG stack. The server accepts authenticated streams inside Cedar and dispatches them to TCPAccepted. TLS, client authentication and hub policies remain SoftEther operations. A 32 KiB upload and digest receipt precede TLS on each stream. Both peers need this branch. Standard AWG peers do not implement this preface. A receipt tests delivery to the peer only.
+
+## Build targets
+
+These are build and test paths. A workflow entry alone does not establish a
+successful build or connectivity. Check the current commit's Actions logs.
+
+| Target | Integration | Verification configured |
+| --- | --- | --- |
+| Linux amd64 / arm64 | libseawg.so | Go peers, Cedar smoke, isolated hub |
+| macOS Intel / Apple Silicon | libseawg.dylib | Go peers and Cedar smoke |
+| FreeBSD amd64 | libseawg.so | VM with Go 1.26, Go peers and Cedar smoke |
+| Windows x64 / Win32 / ARM64 | seawg.dll and matching MSVC import library | Go peers and Cedar smoke |
+| Android arm64-v8a / armeabi-v7a / x86_64 | JNI and native library | separate Android workflow |
+| iOS / iPadOS arm64 | static transport archive only | XCFramework packaging for device and arm64 simulator |
+
+The macOS build uses the existing Cedar targets. This does not add a Mac
+virtual adapter, a macOS GUI or a Windows-style SSTP panel. Use a matching
+architecture for Go, the C compiler, vcpkg and Cedar. On macOS set the
+dylib install name to `@rpath/libseawg.dylib` as in the workflow. On
+FreeBSD use amd64 and install the matching shared library in the Cedar
+library directory. Windows x86 and ARM64 builds use LLVM-MinGW for cgo
+and MSVC for the import library and Cedar. Ship the matching DLL beside
+the executable. The optional Zeptun panel remains Windows-specific.
+
+On Apple Silicon with Xcode, run
+`bash src/EmbeddedAWG/build-ios.sh "$PWD/awg-src" "$PWD/SEAWG.xcframework"`
+from the repository root with the pinned module checked out. This packages
+the Go transport only. A complete iOS client still needs a Cedar port,
+Network Extension packet tunnel, provisioning, signing and device tests.
+
+Go 1.26 does not provide c-shared for Solaris or FreeBSD arm64. Leave
+`SE_EMBEDDED_AWG` off there. No Windows Phone client is included.
+Compatibility with standard SoftEther protocols does not imply support
+for the embedded transport.
 
 ## Build
 

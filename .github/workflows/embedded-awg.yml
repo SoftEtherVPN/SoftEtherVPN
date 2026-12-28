@@ -22,7 +22,14 @@ jobs:
     strategy:
       fail-fast: false
       matrix:
-        os: [ubuntu-24.04, windows-2022]
+        include:
+          - {os: ubuntu-24.04, arch: amd64}
+          - {os: ubuntu-24.04-arm, arch: arm64}
+          - {os: macos-15-intel, arch: amd64}
+          - {os: macos-26, arch: arm64}
+          - {os: windows-2022, arch: amd64, machine: x64, platform: x64, triplet: x64-windows-static, vc: vcvars64}
+          - {os: windows-2022, arch: '386', machine: x86, platform: Win32, triplet: x86-windows-static, vc: vcvars32, target: i686}
+          - {os: windows-11-arm, arch: arm64, machine: arm64, platform: ARM64, triplet: arm64-windows-static, vc: vcvarsarm64, target: aarch64}
     runs-on: ${{ matrix.os }}
     timeout-minutes: 55
     steps:
@@ -35,18 +42,38 @@ jobs:
           check-latest: true
           cache: false
       - uses: ./.github/actions/checkout-awg
+      - name: Install target C compiler for Windows cgo
+        if: runner.os == 'Windows' && matrix.target != ''
+        shell: pwsh
+        env:
+          GH_TOKEN: ${{ github.token }}
+        run: |
+          $release = gh api repos/mstorsjo/llvm-mingw/releases/tags/20261117 | ConvertFrom-Json
+          $asset = $release.assets | Where-Object name -eq 'llvm-mingw-20261117-ucrt-x86_64.zip'
+          if (!$asset -or !$asset.digest) { throw 'Missing toolchain or checksum' }
+          $zip = Join-Path $env:RUNNER_TEMP 'mingw.zip'
+          Invoke-WebRequest $asset.browser_download_url -OutFile $zip
+          if ("sha256:$((Get-FileHash $zip -Algorithm SHA256).Hash)" -ne $asset.digest) { throw 'Unexpected compiler digest' }
+          Expand-Archive $zip $env:RUNNER_TEMP
+          $bin = Join-Path $env:RUNNER_TEMP 'llvm-mingw-20261117-ucrt-x86_64/bin'
+          if (!(Test-Path "$bin/${{ matrix.target }}-w64-mingw32-clang.exe")) { throw 'Target compiler missing' }
+          $bin >> $env:GITHUB_PATH
+          "CC=${{ matrix.target }}-w64-mingw32-clang" >> $env:GITHUB_ENV
       - name: Test real AWG peers and build the linked library
         shell: bash
         env:
           CGO_ENABLED: '1'
+          GOARCH: ${{ matrix.arch }}
         run: |
           set -euxo pipefail
           mkdir -p awg-src/seembedded
           cp src/EmbeddedAWG/*.go awg-src/seembedded/
           cd awg-src
-          SE_AWG_TEST_DIR="$RUNNER_TEMP" go test -count=1 -timeout 60s -v ./seembedded
+          SE_AWG_TEST_DIR="$RUNNER_TEMP" go test -count=1 -timeout 150s -v ./seembedded
           if [[ "$RUNNER_OS" == Windows ]]; then
             go build -buildmode=c-shared -o seawg.dll ./seembedded
+          elif [[ "$RUNNER_OS" == macOS ]]; then
+            go build -buildmode=c-shared -ldflags '-extldflags=-Wl,-install_name,@rpath/libseawg.dylib' -o libseawg.dylib ./seembedded
           else
             go build -buildmode=c-shared -ldflags '-extldflags=-Wl,-soname,libseawg.so' -o libseawg.so ./seembedded
           fi
@@ -56,11 +83,15 @@ jobs:
           sudo apt-get update
           sudo apt-get install -y libncurses-dev libssl-dev libsodium-dev libreadline-dev zlib1g-dev liblz4-dev libnl-genl-3-dev
           cmake -S . -B build -DSE_EMBEDDED_AWG=ON -DSE_AWG_TESTS=ON -DSE_AWG_DIR="$PWD/awg-src" -DCMAKE_BUILD_TYPE=Release
+      - if: runner.os == 'macOS'
+        run: |
+          brew install libsodium
+          cmake -S . -B build -DSE_EMBEDDED_AWG=ON -DSE_AWG_TESTS=ON -DSE_AWG_DIR="$PWD/awg-src" -DOPENSSL_ROOT_DIR="$(brew --prefix openssl@3)" -DCMAKE_BUILD_TYPE=Release
       - uses: actions/cache/restore@v4
         if: runner.os == 'Windows'
         with:
           path: build/vcpkg_installed/
-          key: vcpkg-x64-windows-static
+          key: vcpkg-${{ matrix.triplet }}
       - name: Prime Meson license from its pinned GitHub revision
         if: runner.os == 'Windows'
         shell: pwsh
@@ -79,9 +110,11 @@ jobs:
       - if: runner.os == 'Windows'
         shell: cmd
         run: |
-          call "%ProgramFiles%\Microsoft Visual Studio\2022\Enterprise\VC\Auxiliary\Build\vcvars64.bat"
-          lib /nologo /machine:x64 /def:src\EmbeddedAWG\transport.def /out:awg-src\seawg.lib
-          cmake -S . -B build -A x64 -DSE_EMBEDDED_AWG=ON -DSE_AWG_TESTS=ON -DSE_AWG_DIR="%CD%/awg-src" -DCMAKE_TOOLCHAIN_FILE="%VCPKG_INSTALLATION_ROOT%/scripts/buildsystems/vcpkg.cmake" -DVCPKG_TARGET_TRIPLET=x64-windows-static
+          for /f "usebackq delims=" %%i in (`"%ProgramFiles(x86)%\Microsoft Visual Studio\Installer\vswhere.exe" -latest -products * -property installationPath`) do set "VSINSTALL=%%i"
+          call "%VSINSTALL%\VC\Auxiliary\Build\${{ matrix.vc }}.bat" || exit /b 1
+          set CC=
+          lib /nologo /machine:${{ matrix.machine }} /def:src\EmbeddedAWG\transport.def /out:awg-src\seawg.lib || exit /b 1
+          cmake -S . -B build -A ${{ matrix.platform }} -DSE_EMBEDDED_AWG=ON -DSE_AWG_TESTS=ON -DSE_AWG_DIR="%CD%/awg-src" -DCMAKE_TOOLCHAIN_FILE="%VCPKG_INSTALLATION_ROOT%/scripts/buildsystems/vcpkg.cmake" -DVCPKG_TARGET_TRIPLET=${{ matrix.triplet }} -DOQS_PERMIT_UNSUPPORTED_ARCHITECTURE=ON
       - run: cmake --build build --config Release --parallel 3 --target seawg_smoke
       - name: Native Cedar socket round trip
         timeout-minutes: 2
@@ -95,6 +128,9 @@ jobs:
             ./build/seawg_smoke
           fi
       - run: cmake --build build --config Release --parallel 3
+      - uses: actions/setup-python@v5
+        with:
+          python-version: "3.12"
       - run: python -m unittest discover -s tools/softether-modes -v
       - name: Authenticate to an isolated Virtual Hub
         if: runner.os == 'Linux'
@@ -102,3 +138,47 @@ jobs:
         run: |
           sudo modprobe tun || test -c /dev/net/tun
           sudo unshare --net bash src/EmbeddedAWG/hub-test.sh "$RUNNER_TEMP"
+
+  ios-archive:
+    runs-on: macos-26
+    timeout-minutes: 35
+    steps:
+      - uses: actions/checkout@v4
+        with:
+          persist-credentials: false
+      - uses: actions/setup-go@v5
+        with:
+          go-version: '>=1.26.12 <1.27.0'
+          check-latest: true
+          cache: false
+      - uses: ./.github/actions/checkout-awg
+      - run: bash src/EmbeddedAWG/build-ios.sh "$PWD/awg-src" "$RUNNER_TEMP/SEAWG.xcframework"
+      - run: plutil -lint "$RUNNER_TEMP/SEAWG.xcframework/Info.plist"
+
+  freebsd:
+    runs-on: ubuntu-24.04
+    timeout-minutes: 60
+    steps:
+      - uses: actions/checkout@v4
+        with:
+          submodules: true
+          persist-credentials: false
+      - uses: ./.github/actions/checkout-awg
+      - uses: vmactions/freebsd-vm@v1
+        with:
+          usesh: true
+          prepare: |
+            pkg install -y pkgconf cmake git libsodium cpu_features go126
+          run: |
+            set -eu
+            export PATH="/usr/local/go126/bin:$PATH"
+            export CGO_ENABLED=1
+            go env GOVERSION | grep -Eq '^go1\.26\.(1[2-9]|[2-9][0-9])$'
+            mkdir -p awg-src/seembedded
+            cp src/EmbeddedAWG/*.go awg-src/seembedded/
+            tmp=$(mktemp -d)
+            trap 'rm -rf "$tmp"' EXIT
+            (cd awg-src && SE_AWG_TEST_DIR="$tmp" go test -count=1 -timeout 180s ./seembedded && go build -buildmode=c-shared -ldflags '-extldflags=-Wl,-soname,libseawg.so' -o libseawg.so ./seembedded)
+            CFLAGS="-I/usr/local/include/cpu_features" cmake -S . -B build -DUSE_SYSTEM_CPU_FEATURES=1 -DSE_EMBEDDED_AWG=ON -DSE_AWG_TESTS=ON -DSE_AWG_DIR="$PWD/awg-src" -DCMAKE_BUILD_TYPE=Release
+            cmake --build build --parallel 3
+            SE_AWG_SERVER="$tmp/server.json" SE_AWG_CLIENT="$tmp/client.json" ./build/seawg_smoke
