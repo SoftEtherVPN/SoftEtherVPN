@@ -1,0 +1,21 @@
+name: Check out embedded AmneziaWG
+description: Fetch and verify the same engine revision for desktop and Android
+runs:
+  using: composite
+  steps:
+    - uses: actions/checkout@v4
+      with:
+        repository: amnezia-vpn/amneziawg-go
+        ref: 1015ffbe5c7c17b1911521bdd9c8f63b8bfc5c11
+        path: awg-src
+        persist-credentials: false
+    - name: Verify the engine against the documented revision
+      shell: bash
+      run: |
+        set -euo pipefail
+        rev=$(git -C awg-src rev-parse HEAD)
+        grep -Fq "https://github.com/amnezia-vpn/amneziawg-go/tree/$rev)" src/EmbeddedAWG/README.md || {
+          echo "::error::Engine checkout $rev does not match the documented revision"
+          exit 1
+        }
+        echo "AmneziaWG engine: $rev" >> "$GITHUB_STEP_SUMMARY"

@@ -1,7 +1,19 @@
 name: Embedded AWG transport
 on:
   push:
-    branches: [embedded-awg31]
+    paths:
+      - '.github/actions/checkout-awg/**'
+      - '.github/workflows/embedded-awg.yml'
+      - 'src/EmbeddedAWG/**'
+      - 'src/Cedar/**'
+      - 'tools/softether-modes/**'
+  pull_request:
+    paths:
+      - '.github/actions/checkout-awg/**'
+      - '.github/workflows/embedded-awg.yml'
+      - 'src/EmbeddedAWG/**'
+      - 'src/Cedar/**'
+      - 'tools/softether-modes/**'
   workflow_dispatch:
 permissions:
   contents: read
@@ -21,12 +33,7 @@ jobs:
         with:
           go-version: '1.25.x'
           cache: false
-      - uses: actions/checkout@v4
-        with:
-          repository: amnezia-vpn/amneziawg-go
-          ref: 1015ffbe5c7c17b1911521bdd9c8f63b8bfc5c11
-          path: awg-src
-          persist-credentials: false
+      - uses: ./.github/actions/checkout-awg
       - name: Test real AWG peers and build the linked library
         shell: bash
         env:
