@@ -1,6 +1,34 @@
-# iOS packet relay
+# iOS / iPadOS integration
 
-This component supplies the packet path for a future NEPacketTunnelProvider.
+Experimental source targets for iOS 15+ on arm64. The app imports a UTF-8
+SoftEther CFG and AWG client JSON for each manual launch. It passes both
+through the start options. They are not saved to VPN preferences. Starting
+from Settings without these files fails. Use a pinned SE-Obfuscated account
+with an explicit host, hub, port, direct connection and IPv4 DHCP. Only the
+negotiated hub subnet is included. IPv6 and DNS keep existing routes.
+
+## Native prerequisites
+
+The XcodeGen project is not standalone. In this directory supply:
+
+- Native/SEAWG.xcframework from the parent build-ios.sh script.
+- Native/SECedar.xcframework containing static Cedar, Mayaqua and their
+  dependencies for device and simulator. Compile VLanAndroid.c with
+  SE_IOS_PACKET_FLOW and Cedar with SE_EMBEDDED_AWG. Exclude PacketChannel.c,
+  CedarAdapter.c, SessionOwner.c and se_cfg.c from this archive since the
+  extension compiles them. Put required dependency headers in Native/include.
+  The cross-build for this archive is still outstanding.
+- Native/hamcore.se2 from the corresponding SoftEther build.
+
+Run `xcodegen generate`, open SoftEtherMobile.xcodeproj and choose your team
+and a registered SE_APP_ID for both targets. Provision both identifiers for
+Packet Tunnel. Test refusal of a missing pin, cancellation during DHCP,
+address assignment, hub-only routes, traffic in both directions and repeated
+disconnects on a signed device. No private signing assets belong here.
+
+## Packet relay
+
+This component supplies the packet path for PacketTunnelProvider.
 It cannot establish or authenticate a VPN session by itself. It uses public
 packet flow APIs and a nonblocking datagram socket pair. No private TUN
 descriptor lookup is required.

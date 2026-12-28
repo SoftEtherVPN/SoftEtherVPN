@@ -64,3 +64,13 @@ if(SE_IOS_PACKET_FLOW)
     "${CMAKE_CURRENT_LIST_DIR}/ios/PacketChannel.c"
     "${CMAKE_CURRENT_LIST_DIR}/ios/CedarAdapter.c")
 endif()
+
+if(SE_IOS_PACKET_FLOW AND SE_EMBEDDED_AWG AND SE_AWG_TESTS)
+  # Compile the session owner against Cedar's actual headers on the POSIX CI host.
+  set(SE_CFG_DIR "${CMAKE_CURRENT_LIST_DIR}/../../SoftEtherVPN-Android/app/src/main/cpp")
+  add_library(se_ios_session_check OBJECT
+    "${CMAKE_CURRENT_LIST_DIR}/ios/SessionOwner.c" "${SE_CFG_DIR}/se_cfg.c")
+  target_include_directories(se_ios_session_check PRIVATE "${SE_CFG_DIR}")
+  target_compile_definitions(se_ios_session_check PRIVATE SE_IOS_PACKET_FLOW SE_EMBEDDED_AWG)
+  target_link_libraries(se_ios_session_check PRIVATE cedar)
+endif()

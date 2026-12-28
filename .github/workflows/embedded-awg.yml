@@ -156,6 +156,7 @@ jobs:
         working-directory: src/EmbeddedAWG/ios
         run: |
           set -eu
+          plutil -lint Tunnel.entitlements
           cc -std=c11 -Wall -Wextra -Werror PacketChannel.c channel_test.c -o "$RUNNER_TEMP/channel_test"
           "$RUNNER_TEMP/channel_test"
           for sdk in iphoneos iphonesimulator; do
@@ -163,7 +164,8 @@ jobs:
             if [[ "$sdk" == iphonesimulator ]]; then target+=-simulator; fi
             root=$(xcrun --sdk "$sdk" --show-sdk-path)
             xcrun --sdk "$sdk" clang -isysroot "$root" -target "$target" -fapplication-extension -fsyntax-only PacketChannel.c
-            xcrun --sdk "$sdk" swiftc -swift-version 5 -sdk "$root" -target "$target" -application-extension -typecheck -import-objc-header PacketChannel.h PacketRelay.swift
+            xcrun --sdk "$sdk" swiftc -swift-version 5 -sdk "$root" -target "$target" -application-extension -typecheck -import-objc-header SessionOwner.h PacketRelay.swift PacketTunnelProvider.swift
+            xcrun --sdk "$sdk" swiftc -swift-version 5 -sdk "$root" -target "$target" -parse-as-library -typecheck ClientApp.swift
           done
       - run: bash src/EmbeddedAWG/build-ios.sh "$PWD/awg-src" "$RUNNER_TEMP/SEAWG.xcframework"
       - run: plutil -lint "$RUNNER_TEMP/SEAWG.xcframework/Info.plist"
