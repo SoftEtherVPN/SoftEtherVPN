@@ -587,6 +587,9 @@ Java_org_softether_android_SeNative_nativeConnect(JNIEnv *env, jobject thiz, jst
 	IP sip, smask, sgw, sdns1, sdns2;
 	IP v6ip, s6_mask, s6_gw, s6_dns;
 	ACCOUNT *acc = NULL;
+#ifdef SE_EMBEDDED_AWG
+	bool awg_loaded = false;
+#endif
 
 	if (cedar == NULL || cfg_j == NULL)
 	{
@@ -708,6 +711,9 @@ Java_org_softether_android_SeNative_nativeConnect(JNIEnv *env, jobject thiz, jst
 			CiFreeAccount(acc);
 			return 0;
 		}
+#ifdef SE_EMBEDDED_AWG
+		awg_loaded = true;
+#endif
 		option.NoUdpAcceleration = true;
 		option.UseEncrypt = true;
 	}
@@ -724,7 +730,7 @@ Java_org_softether_android_SeNative_nativeConnect(JNIEnv *env, jobject thiz, jst
 	{
 		CiFreeAccount(acc);
 
-		return 0;
+		goto connect_failed;
 	}
 
 	// The inner MAC has to be resolved before the adapter exists, because
@@ -736,7 +742,7 @@ Java_org_softether_android_SeNative_nativeConnect(JNIEnv *env, jobject thiz, jst
 
 		CiFreeAccount(acc);
 
-		return 0;
+		goto connect_failed;
 	}
 
 	{
@@ -825,7 +831,7 @@ Java_org_softether_android_SeNative_nativeConnect(JNIEnv *env, jobject thiz, jst
 
 		VLanAndroidFree(v);
 
-		return 0;
+		goto connect_failed;
 	}
 	v->Session = s;
 
@@ -848,13 +854,23 @@ Java_org_softether_android_SeNative_nativeConnect(JNIEnv *env, jobject thiz, jst
 
 		VLanAndroidFree(v);
 
-		return 0;
+		goto connect_failed;
 	}
 	pthread_mutex_lock(&g_lock);
 	g_v = v;
 	pthread_mutex_unlock(&g_lock);
 
 	return (jlong)v;
+
+connect_failed:
+#ifdef SE_EMBEDDED_AWG
+	// No handle was published, so nativeDisconnect cannot release this engine.
+	if (awg_loaded)
+	{
+		SeAwgStop(0);
+	}
+#endif
+	return 0;
 }
 
 // Drop the bridge's cached hub answers (the IPv4 lease and the IPv6 answer) so that
