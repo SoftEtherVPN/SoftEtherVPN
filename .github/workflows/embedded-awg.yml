@@ -15,10 +15,16 @@ on:
       - 'src/Cedar/**'
       - 'tools/softether-modes/**'
   workflow_dispatch:
+    inputs:
+      ios_only:
+        description: Run only the iOS build and simulator checks
+        type: boolean
+        default: false
 permissions:
   contents: read
 jobs:
   native:
+    if: github.event_name != 'workflow_dispatch' || !inputs.ios_only
     strategy:
       fail-fast: false
       matrix:
@@ -192,10 +198,15 @@ jobs:
           cd "$ios"
           xcodegen generate
           for sdk in iphonesimulator iphoneos; do
-            xcodebuild -project SoftEtherMobile.xcodeproj -target SoftEtherMobile -configuration Release -sdk "$sdk" ARCHS=arm64 ONLY_ACTIVE_ARCH=YES CODE_SIGNING_ALLOWED=NO build
+            xcodebuild -project SoftEtherMobile.xcodeproj -target SoftEtherMobile -configuration Release -sdk "$sdk" ARCHS=arm64 ONLY_ACTIVE_ARCH=YES CODE_SIGNING_ALLOWED=NO CONFIGURATION_BUILD_DIR="$RUNNER_TEMP/products/$sdk" build
+            python3 check-bundle.py "$RUNNER_TEMP/products/$sdk/SoftEtherMobile.app" "$sdk"
           done
+      - name: Launch app on an isolated iPhone simulator
+        timeout-minutes: 10
+        run: bash src/EmbeddedAWG/ios/simulator-smoke.sh "$RUNNER_TEMP/products/iphonesimulator/SoftEtherMobile.app"
 
   freebsd:
+    if: github.event_name != 'workflow_dispatch' || !inputs.ios_only
     runs-on: ubuntu-24.04
     timeout-minutes: 60
     steps:

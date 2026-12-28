@@ -70,3 +70,12 @@ run `bash archive-ios.sh /absolute/ExportOptions.plist /absolute/new-output`.
 Use a development export plist. The script does not request provisioning
 changes or upload builds. Keep the output and signing configuration outside
 the checkout. CI builds unsigned targets only.
+
+## Unsigned build checks
+
+The iOS job checks both app bundles for matching versions, extension bundle
+ID, provider registration, target platform, executables and hamcore. It
+installs the simulator build on a temporary clone of an available iPhone,
+checks that the launched process survives five seconds and removes the
+clone. No account is imported and no tunnel starts during the smoke test.
+A signed device is still required to establish an actual session.
