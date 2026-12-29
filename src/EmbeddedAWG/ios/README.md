@@ -79,3 +79,11 @@ installs the simulator build on a temporary clone of an available iPhone,
 checks that the launched process survives five seconds and removes the
 clone. No account is imported and no tunnel starts during the smoke test.
 A signed device is still required to establish an actual session.
+
+For a manual run select the PR branch under Embedded AWG transport, choose
+macos-15 or macos-26, and select the iOS-only option. Push and manual builds
+retain the verified simulator app and SHA-256 checksum for seven days when
+available. Unpack the artifact, run `shasum -a 256 -c SoftEtherMobile-simulator.sha256`
+and extract the inner ZIP on an Apple Silicon Mac. This unsigned simulator
+app cannot be installed on a physical iPhone or iPad. Check the separate
+startup step before assuming that the app launches.
