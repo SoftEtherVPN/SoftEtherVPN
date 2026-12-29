@@ -133,7 +133,11 @@ func (t *repairTun) decode(f []byte) [][]byte {
  if i<w {
   if !sameRoute(p,f) || be.Uint16(f[26:])!=0 {return nil}
   out=append(out,p)
- } else if len(p)<41 {return nil}
+ } else {
+  // Every original stores its length in IPv4 bytes 2..3. Their XOR
+  // must match the parity metadata before we reserve a receive slot.
+  if len(p)<41 || be.Uint16(p[2:])!=be.Uint16(f[26:]) {return nil}
+ }
  // A late frame from group N must not reset an active group N+16.
  // Use a bounded FIFO of distinct IDs; never compare wrapping IDs by age.
  var b *block

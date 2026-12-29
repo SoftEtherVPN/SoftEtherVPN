@@ -87,7 +87,7 @@ func TestRepairLateCollision(t *testing.T) {
  old:=bytes.Clone(frames[0])
  be.PutUint32(old[20:],0)
  rx.decode(old)
- for _,offset:=range []int{6,12,24,26} {
+ for _,offset:=range []int{6,12,24,26,27,frameHeader+2,frameHeader+3} {
   bad:=bytes.Clone(tx.pending)
   bad[offset]^=1
   if len(rx.decode(bad))!=0 {t.Fatal("invalid parity delivered")}
