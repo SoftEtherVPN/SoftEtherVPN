@@ -29,6 +29,16 @@ func (b *block) add(p []byte, length int) {
  subtle.XORBytes(b.data[:len(p)],b.data[:len(p)],p)
 }
 
+// Completed groups retain only their identity and route until FIFO eviction.
+type receiveSlot struct {
+ id uint32
+ width int
+ route uint64
+ active *block
+}
+
+const writeBatch = 32
+
 type repairTun struct {
  tun.Device
  // netTun has a single reader. Receive callbacks may run concurrently.
@@ -39,7 +49,9 @@ type repairTun struct {
  cursor, boost int
  mu sync.Mutex
  next int
- rx [16]block
+ rx [16]receiveSlot
+ spare *block
+ batch [writeBatch][]byte
 }
 
 func tcpPacket(p []byte) bool {
@@ -120,8 +132,8 @@ func sameRoute(p,f []byte) bool {
 
 // Deliver originals immediately. XOR is order independent; TCP still handles
 // multiple losses, late duplicates and final stream ordering.
-func (t *repairTun) decode(f []byte) [][]byte {
- if len(f)<20 || f[0]!=0x45 || f[9]!=253 {return [][]byte{f}}
+func (t *repairTun) decodeInto(f []byte, out [][]byte) [][]byte {
+ if len(f)<20 || f[0]!=0x45 || f[9]!=253 {return append(out,f)}
  if len(f)<frameHeader || len(f)>frameHeader+maxInner ||
   be.Uint16(f[6:])&0x3fff!=0 ||
   int(be.Uint16(f[2:]))!=len(f) {return nil}
@@ -129,7 +141,6 @@ func (t *repairTun) decode(f []byte) [][]byte {
  w,i:=int(f[24]),int(f[25])
  if (w!=4 && w!=8) || i>w {return nil}
  p:=f[frameHeader:]
- var out [][]byte
  if i<w {
   if !sameRoute(p,f) || be.Uint16(f[26:])!=0 {return nil}
   out=append(out,p)
@@ -140,20 +151,27 @@ func (t *repairTun) decode(f []byte) [][]byte {
  }
  // A late frame from group N must not reset an active group N+16.
  // Use a bounded FIFO of distinct IDs; never compare wrapping IDs by age.
- var b *block
+ var slot *receiveSlot
+ route:=be.Uint64(f[12:])
  for j:=range t.rx {
   if t.rx[j].width!=0 && t.rx[j].id==id {
-   b=&t.rx[j]
+   slot=&t.rx[j]
    break
   }
  }
- if b==nil {
-  b=&t.rx[t.next]
+ if slot==nil {
+  slot=&t.rx[t.next]
   t.next=(t.next+1)%len(t.rx)
-  *b=block{id:id,width:w,route:be.Uint64(f[12:])}
+  buf:=slot.active
+  if buf==nil {
+   buf,t.spare=t.spare,nil
+  }
+  if buf==nil {buf=new(block)} else {*buf=block{}}
+  *slot=receiveSlot{id:id,width:w,route:route,active:buf}
  }
- if b.width!=w || b.route!=be.Uint64(f[12:]) {return nil}
- if b.complete {return out}
+ if slot.width!=w || slot.route!=route {return nil}
+ b:=slot.active
+ if b==nil {return out}
  if i==w {
   if b.parity {return nil}
   b.parity=true
@@ -171,17 +189,35 @@ func (t *repairTun) decode(f []byte) [][]byte {
    out=append(out,append([]byte(nil),b.data[:b.length]...))
   }
  }
+ if b.complete {
+  clear(b.data[:b.longest])
+  t.spare,slot.active=b,nil
+ }
  return out
 }
 
 func (t *repairTun) Write(bufs [][]byte,off int)(int,error){
  t.mu.Lock()
  defer t.mu.Unlock()
- for i,buf:=range bufs {
-  packets:=t.decode(buf[off:])
-  if len(packets)>0 {
-   if _,err:=t.Device.Write(packets,0);err!=nil {return i,err}
+ // netTun accepts multiple inner packets. Leave room for one recovery
+ // per input and never retain caller-owned slices after Write returns.
+ for start:=0;start<len(bufs); {
+  end:=min(start+writeBatch/2,len(bufs))
+  for _,buf:=range bufs[start:end] {
+   if off<0 || off>len(buf) {return start,io.ErrShortBuffer}
   }
+  packets:=t.batch[:0]
+  for _,buf:=range bufs[start:end] {
+   added:=t.decodeInto(buf[off:],packets[len(packets):])
+   packets=packets[:len(packets)+len(added)]
+  }
+  if len(packets)>0 {
+   n,err:=t.Device.Write(packets,0)
+   clear(packets)
+   if err!=nil {return start,err}
+   if n!=len(packets) {return start,io.ErrShortWrite}
+  }
+  start=end
  }
  return len(bufs),nil
 }

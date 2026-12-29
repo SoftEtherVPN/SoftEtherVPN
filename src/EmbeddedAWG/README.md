@@ -142,3 +142,20 @@ Go's standard subtle.XORBytes handles vectorization and tails. This codec
 only needs XOR, so no field multiplication or SHA-3-specific instructions
 are required. Run `go test -bench Repair -benchmem ./seembedded` on each
 target before drawing performance conclusions.
+
+
+### Recovery memory and receive batching
+
+Inspired by [Tsubasa 313.71 and 313.70](https://github.com/AFK-in-RL/tsubasa/blob/d835a17768cfd3083aebf4c33d3c21039649a762/CHANGELOG.md).
+The shared client/server adapter keeps 16 group identities and allocates XOR
+storage only for incomplete groups. One cleared buffer is cached per adapter.
+Completed groups no longer each reserve 1280 payload bytes. This is a storage
+bound, not a process memory measurement.
+
+Each Write handles up to 16 inputs per chunk, with room for one recovered
+packet per input. It never waits for more traffic. The pinned netTun advertises
+a batch size of one, so ordinary single inputs remain single. This is not UDP
+segmentation offload and upstream throughput figures do not apply.
+The AWG wire format and profile settings are unchanged. Tsubasa mesh routing,
+fake TCP, stream handshakes and finite-field kernels are separate protocols
+or mechanisms and are not enabled by this adapter.

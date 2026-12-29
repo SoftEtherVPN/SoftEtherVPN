@@ -3,6 +3,8 @@ package main
 import (
  "bytes"
  "testing"
+ "io"
+ "github.com/amnezia-vpn/amneziawg-go/v3/tun"
 )
 
 func sampleTCP(i int) []byte {
@@ -108,4 +110,51 @@ func TestRepairCounterWrap(t *testing.T) {
  ack:=sampleTCP(0)[:40]
  be.PutUint16(ack[2:],40)
  if !bytes.Equal(tx.encode(ack),ack) || tx.tx.seen!=0 {t.Fatal("ACK changed encoder state")}
+}
+
+func (t *repairTun) decode(f []byte) [][]byte {
+ return t.decodeInto(f,nil)
+}
+
+type batchSink struct {
+ tun.Device
+ calls, count int
+ short bool
+}
+
+func (s *batchSink) Write(p [][]byte, off int)(int,error){
+ s.calls++
+ if s.short {return 0,nil}
+ for _,packet:=range p {
+  if !bytes.Equal(packet[off:],sampleTCP(s.count%4)) {return 0,io.ErrUnexpectedEOF}
+  s.count++
+ }
+ return len(p),nil
+}
+
+func TestRepairBatchAndRelease(t *testing.T) {
+ sink:=&batchSink{}
+ rx:=&repairTun{Device:sink}
+ tx:=&repairTun{}
+ var input [][]byte
+ for group:=0;group<20;group++ {
+  tx.boost=4
+  for i:=0;i<4;i++ {
+   frame:=tx.encode(sampleTCP(i))
+   if i!=3 {input=append(input,append([]byte{0},frame...))}
+  }
+  input=append(input,append([]byte{0},tx.pending...))
+ }
+ n,err:=rx.Write(input,1)
+ if err!=nil || n!=len(input) || sink.count!=80 || sink.calls!=5 {t.Fatalf("write %d %v sink %+v",n,err,sink)}
+ for _,slot:=range rx.rx {
+  if slot.active!=nil {t.Fatal("completed group retained storage")}
+ }
+ for _,p:=range rx.batch {
+  if p!=nil {t.Fatal("retained input")}
+ }
+ if rx.spare==nil || rx.spare.data!=[maxInner]byte{} {t.Fatal("uncleared spare")}
+ sink.short=true
+ if _,err:=rx.Write([][]byte{sampleTCP(0)},0);err!=io.ErrShortWrite {t.Fatal(err)}
+ if _,err:=rx.Write(input,-1);err!=io.ErrShortBuffer {t.Fatal(err)}
 }
