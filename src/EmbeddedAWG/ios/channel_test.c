@@ -22,6 +22,16 @@ int main(void)
     assert(SEChannelSend(b, v6, sizeof v6, AF_INET6) == 1);
     assert(read(a, data, sizeof data) == 20 && !memcmp(data, v4, 20));
     assert(read(a, data, sizeof data) == 40 && !memcmp(data, v6, 40));
+    large[2] = SE_PACKET_LIMIT >> 8;
+    large[3] = SE_PACKET_LIMIT & 255;
+    assert(SEChannelSend(b, large, sizeof large, AF_INET) == 0);
+    assert(SEChannelSend(b, large, SE_PACKET_LIMIT, AF_INET) == 1);
+    assert(read(a, data, sizeof data) == SE_PACKET_LIMIT);
+    assert(!memcmp(data, large, SE_PACKET_LIMIT));
+    // The test injects a datagram larger than any valid tunnel packet.
+    // Darwin's default local send buffer may reject it before recvmsg.
+    const int injection_size = 4 * SE_PACKET_LIMIT;
+    assert(setsockopt(a, SOL_SOCKET, SO_SNDBUF, &injection_size, sizeof injection_size) == 0);
     assert(write(a, large, sizeof large) == sizeof large);
     assert(write(a, v6, sizeof v6) == sizeof v6);
     assert(write(a, v4, sizeof v4) == sizeof v4);
