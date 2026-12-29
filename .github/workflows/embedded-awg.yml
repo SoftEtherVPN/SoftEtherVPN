@@ -6,6 +6,7 @@ on:
       - '.github/workflows/embedded-awg.yml'
       - 'src/EmbeddedAWG/**'
       - 'src/Cedar/**'
+      - 'src/CMakeLists.txt'
       - 'tools/softether-modes/**'
   pull_request:
     paths:
@@ -13,6 +14,7 @@ on:
       - '.github/workflows/embedded-awg.yml'
       - 'src/EmbeddedAWG/**'
       - 'src/Cedar/**'
+      - 'src/CMakeLists.txt'
       - 'tools/softether-modes/**'
   workflow_dispatch:
     inputs:
@@ -267,7 +269,8 @@ jobs:
             cp src/EmbeddedAWG/*.go awg-src/seembedded/
             tmp=$(mktemp -d)
             trap 'rm -rf "$tmp"' EXIT
-            (cd awg-src && SE_AWG_TEST_DIR="$tmp" go test -count=1 -timeout 180s ./seembedded && go build -buildmode=c-shared -ldflags '-extldflags=-Wl,-soname,libseawg.so' -o libseawg.so ./seembedded)
+            # The VM receives a copied checkout. The engine revision is verified before transfer.
+            (cd awg-src && SE_AWG_TEST_DIR="$tmp" go test -count=1 -timeout 180s ./seembedded && go build -buildvcs=false -buildmode=c-shared -ldflags '-extldflags=-Wl,-soname,libseawg.so' -o libseawg.so ./seembedded)
             CFLAGS="-I/usr/local/include/cpu_features" cmake -S . -B build -DUSE_SYSTEM_CPU_FEATURES=1 -DSE_EMBEDDED_AWG=ON -DSE_AWG_TESTS=ON -DSE_AWG_DIR="$PWD/awg-src" -DCMAKE_BUILD_TYPE=Release
             cmake --build build --parallel 3
             SE_AWG_SERVER="$tmp/server.json" SE_AWG_CLIENT="$tmp/client.json" ./build/seawg_smoke
