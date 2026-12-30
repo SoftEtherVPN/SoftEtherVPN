@@ -12,10 +12,10 @@ jobs:
       fail-fast: false
       matrix:
         include:
-          - ssl: openssl # currently 3.0
+          - ssl: openssl
             openssl_root_dir: /usr/local
           - ssl: openssl36
-            openssl_root_dir: /usr/local
+            openssl_root_dir: /opt/openssl36
           - ssl: openssl40
             openssl_root_dir: /usr/local
           # base openssl
@@ -29,14 +29,48 @@ jobs:
     - uses: actions/checkout@v6
       with:
         submodules: true
+    # FreeBSD retired security/openssl36. Pin its last distinfo from
+    # freebsd/freebsd-ports@b0e3d987f382f5b64fc2d92e6fac14af3ffc2025.
+    - name: Fetch and verify OpenSSL 3.6.5 for the FreeBSD VM
+      if: matrix.ssl == 'openssl36'
+      run: |
+        curl -fLsS --retry 3 -o openssl-3.6.5.tar.gz https://github.com/openssl/openssl/releases/download/openssl-3.6.5/openssl-3.6.5.tar.gz
+        echo 'a2157c2830efdec3788939b00c9b0638306d3f0bbb76dc4832ee503bb397df98  openssl-3.6.5.tar.gz' | sha256sum -c -
     - uses: vmactions/freebsd-vm@v1
       with:
         envs: 'OPENSSL_ROOT_DIR SSL'
         prepare: |
-          pkg install -y $SSL pkgconf cmake git libsodium cpu_features
+          set -e
+          if [ "$SSL" = openssl36 ]; then
+            pkg install -y perl5 gmake pkgconf cmake git libsodium cpu_features
+          else
+            pkg install -y $SSL pkgconf cmake git libsodium cpu_features
+          fi
         run: |
-          CMAKE_FLAGS="-DUSE_SYSTEM_CPU_FEATURES=1" CFLAGS="-I/usr/local/include/cpu_features" ./configure
+          set -e
+          flags="-DUSE_SYSTEM_CPU_FEATURES=1"
+          if [ "$SSL" = openssl36 ]; then
+            prefix="$OPENSSL_ROOT_DIR"
+            work=$(mktemp -d)
+            tar -xzf openssl-3.6.5.tar.gz -C "$work"
+            (
+              cd "$work/openssl-3.6.5"
+              ./config shared no-tests --prefix="$prefix" --libdir=lib
+              gmake -s -j3 build_sw
+              gmake -s install_sw
+            )
+            export LD_LIBRARY_PATH="$prefix/lib"
+            "$prefix/bin/openssl" version
+            "$prefix/bin/openssl" version | grep '^OpenSSL 3\.6\.5 '
+            flags="$flags -DOPENSSL_INCLUDE_DIR=$prefix/include -DOPENSSL_SSL_LIBRARY=$prefix/lib/libssl.so -DOPENSSL_CRYPTO_LIBRARY=$prefix/lib/libcrypto.so -DCMAKE_BUILD_RPATH=$prefix/lib"
+          fi
+          CMAKE_FLAGS="$flags" CFLAGS="-I/usr/local/include/cpu_features" ./configure
           make -j $(nproc || echo 4) -C build
           ldd build/vpnserver
+          if [ "$SSL" = openssl36 ]; then
+            for lib in ssl crypto; do
+              ldd build/vpnserver | grep -F "=> $prefix/lib/lib$lib.so"
+            done
+          fi
           .ci/memory-leak-test.sh
           .ci/vpntools-check.sh
