@@ -93,6 +93,7 @@ object SeNative {
     }
 
     external fun nativeSetPaths(hamcorePath: String?, tmpDir: String?)
+    external fun nativeRefreshAwg(): Int
     external fun nativeInit()
     external fun nativeRelease()
     external fun nativeGetCoreVersion(): String
@@ -102,7 +103,7 @@ object SeNative {
     // answers of that session (IPv4 lease, IPv6 prefix and router identity) instead
     // of asking the hub again, because those answers belong to the profile's inner
     // MAC, which this dial has too.
-    external fun nativeConnect(cfg: String, reuseIface: Boolean): Long
+    external fun nativeConnect(cfg: String, reuseIface: Boolean, awgPath: String): Long
 
     // Forget the hub's answers the bridge cached for a reconnect (IPv4 lease, IPv6
     // prefix and router identity), so the next dial re-acquires everything. Called on

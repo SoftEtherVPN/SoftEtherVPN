@@ -1,0 +1,8 @@
+LIBRARY seawg.dll
+EXPORTS
+ SeAwgStart
+ SeAwgStop
+ SeAwgOpen
+ SeAwgAccept
+ SeAwgIO
+ SeAwgClose

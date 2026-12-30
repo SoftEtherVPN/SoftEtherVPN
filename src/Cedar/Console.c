@@ -28,7 +28,7 @@
 #include <termios.h>
 #include <sys/ioctl.h>
 
-#ifdef UNIX_ANDROID
+#if defined(UNIX_ANDROID) || defined(SE_IOS_EXTENSION)
 static char *AndroidReadline(const char *prompt)
 {
 	char buf[MAX_SIZE];

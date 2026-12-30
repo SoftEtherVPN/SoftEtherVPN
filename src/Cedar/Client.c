@@ -6,6 +6,7 @@
 // Client Manager
 
 #include "Client.h"
+#include "EmbeddedAWG.h"
 
 #include "Account.h"
 #include "Admin.h"
@@ -6354,6 +6355,47 @@ bool CtDisconnect(CLIENT *c, RPC_CLIENT_CONNECT *connect, bool inner)
 	return ret;
 }
 
+// Reserved profile names are resolved under the account lock.
+static bool SeTunnelAddress(IP *ip)
+{
+	UCHAR *b = IPV4(ip->address);
+	return IsIP4(ip) && (b[0] == 10 ||
+		(b[0] == 172 && b[1] >= 16 && b[1] <= 31) ||
+		(b[0] == 192 && b[1] == 168));
+}
+
+static bool SePrepareProfile(ACCOUNT *account, CLIENT_OPTION *opt)
+{
+	IP target;
+	char canonical[64];
+	*opt = *account->ClientOption;
+	if (UniStrCmpi(opt->AccountName, L"SE-Performance") == 0)
+	{
+		opt->UseCompress = false;
+	}
+	if (UniStrCmpi(opt->AccountName, L"SE-Obfuscated") != 0)
+	{
+		return true;
+	}
+
+	// Only a literal private endpoint and an explicit private source are allowed.
+	if (!account->CheckServerCert || account->ServerCert == NULL ||
+		opt->ProxyType != PROXY_DIRECT || !IsEmptyStr(opt->HintStr) ||
+		!StrToIP(&target, opt->Hostname) || !SeTunnelAddress(&target) ||
+		!SeTunnelAddress(&opt->BindLocalIP) || CmpIpAddr(&target, &opt->BindLocalIP) == 0)
+	{
+		return false;
+	}
+	IPToStr(canonical, sizeof(canonical), &target);
+	if (StrCmp(canonical, opt->Hostname) != 0)
+	{
+		return false;
+	}
+	opt->NoUdpAcceleration = true;
+	opt->UseEncrypt = true;
+	return true;
+}
+
 // Connect
 bool CtConnect(CLIENT *c, RPC_CLIENT_CONNECT *connect)
 {
@@ -6437,12 +6479,17 @@ bool CtConnect(CLIENT *c, RPC_CLIENT_CONNECT *connect)
 		Lock(r->lock);
 		{
 			bool already_used = false;
+			CLIENT_OPTION profile;
 			UINT i;
 
 			if (r->ClientSession != NULL)
 			{
 				// Already in connecting
 				CiSetError(c, ERR_ACCOUNT_ACTIVE);
+			}
+			else if (!SePrepareProfile(r, &profile))
+			{
+				CiSetError(c, ERR_INVALID_PARAMETER);
 			}
 			else if (r->ClientAuth->AuthType == CLIENT_AUTHTYPE_SECURE &&
 				c->UseSecureDeviceId == 0)
@@ -6534,7 +6581,7 @@ bool CtConnect(CLIENT *c, RPC_CLIENT_CONNECT *connect)
 
 					CLog(c, "LC_CONNECT", connect->AccountName);
 
-					r->ClientSession = NewClientSessionEx(c->Cedar, r->ClientOption, r->ClientAuth, pa, r);
+					r->ClientSession = NewClientSessionEx(c->Cedar, &profile, r->ClientAuth, pa, r);
 					Notify(r->ClientSession, CLIENT_NOTIFY_ACCOUNT_CHANGED);
 
 					ret = true;
@@ -10730,6 +10777,9 @@ void CtStopClient()
 
 	Free(account_list);
 
+#ifdef SE_EMBEDDED_AWG
+	SeAwgStop(0);
+#endif
 	// Stop the Saver
 	CiFreeSaver(client);
 

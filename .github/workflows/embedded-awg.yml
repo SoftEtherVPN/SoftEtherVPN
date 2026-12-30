@@ -1,0 +1,276 @@
+name: Embedded AWG transport
+on:
+  push:
+    paths:
+      - '.github/actions/checkout-awg/**'
+      - '.github/workflows/embedded-awg.yml'
+      - 'src/EmbeddedAWG/**'
+      - 'src/Cedar/**'
+      - 'src/CMakeLists.txt'
+      - 'tools/softether-modes/**'
+  pull_request:
+    paths:
+      - '.github/actions/checkout-awg/**'
+      - '.github/workflows/embedded-awg.yml'
+      - 'src/EmbeddedAWG/**'
+      - 'src/Cedar/**'
+      - 'src/CMakeLists.txt'
+      - 'tools/softether-modes/**'
+  workflow_dispatch:
+    inputs:
+      ios_runner:
+        description: Apple Silicon runner for iOS
+        type: choice
+        options: [macos-15, macos-26]
+        default: macos-15
+      ios_only:
+        description: Run only the iOS build and simulator checks
+        type: boolean
+        default: false
+permissions:
+  contents: read
+jobs:
+  native:
+    if: github.event_name != 'workflow_dispatch' || !inputs.ios_only
+    strategy:
+      fail-fast: false
+      matrix:
+        include:
+          - {os: ubuntu-24.04, arch: amd64}
+          - {os: ubuntu-24.04-arm, arch: arm64}
+          - {os: macos-15-intel, arch: amd64}
+          - {os: macos-26, arch: arm64}
+          - {os: windows-2022, arch: amd64, machine: x64, platform: x64, triplet: x64-windows-static, vc: vcvars64}
+          - {os: windows-2022, arch: '386', machine: x86, platform: Win32, triplet: x86-windows-static, vc: vcvars32, target: i686}
+          - {os: windows-11-arm, arch: arm64, machine: arm64, platform: ARM64, triplet: arm64-windows-static, vc: vcvarsarm64, target: aarch64}
+    runs-on: ${{ matrix.os }}
+    timeout-minutes: 55
+    steps:
+      - uses: actions/checkout@v4
+        with:
+          persist-credentials: false
+      - uses: actions/setup-go@v5
+        with:
+          go-version: '>=1.26.12 <1.27.0'
+          check-latest: true
+          cache: false
+      - uses: ./.github/actions/checkout-awg
+      - name: Install target C compiler for Windows cgo
+        if: runner.os == 'Windows' && matrix.target != ''
+        shell: pwsh
+        env:
+          GH_TOKEN: ${{ github.token }}
+        run: |
+          $release = gh api repos/mstorsjo/llvm-mingw/releases/tags/20261117 | ConvertFrom-Json
+          $asset = $release.assets | Where-Object name -eq 'llvm-mingw-20261117-ucrt-x86_64.zip'
+          if (!$asset -or !$asset.digest) { throw 'Missing toolchain or checksum' }
+          $zip = Join-Path $env:RUNNER_TEMP 'mingw.zip'
+          Invoke-WebRequest $asset.browser_download_url -OutFile $zip
+          if ("sha256:$((Get-FileHash $zip -Algorithm SHA256).Hash)" -ne $asset.digest) { throw 'Unexpected compiler digest' }
+          Expand-Archive $zip $env:RUNNER_TEMP
+          $bin = Join-Path $env:RUNNER_TEMP 'llvm-mingw-20261117-ucrt-x86_64/bin'
+          if (!(Test-Path "$bin/${{ matrix.target }}-w64-mingw32-clang.exe")) { throw 'Target compiler missing' }
+          $bin >> $env:GITHUB_PATH
+          "CC=${{ matrix.target }}-w64-mingw32-clang" >> $env:GITHUB_ENV
+      - name: Test real AWG peers and build the linked library
+        shell: bash
+        env:
+          CGO_ENABLED: '1'
+          GOARCH: ${{ matrix.arch }}
+        run: |
+          set -euxo pipefail
+          mkdir -p awg-src/seembedded
+          cp src/EmbeddedAWG/*.go awg-src/seembedded/
+          cd awg-src
+          SE_AWG_TEST_DIR="$RUNNER_TEMP" go test -count=1 -timeout 150s -v ./seembedded
+          if [[ "$RUNNER_OS" == Windows ]]; then
+            go build -buildmode=c-shared -o seawg.dll ./seembedded
+          elif [[ "$RUNNER_OS" == macOS ]]; then
+            go build -buildmode=c-shared -ldflags '-extldflags=-Wl,-install_name,@rpath/libseawg.dylib' -o libseawg.dylib ./seembedded
+          else
+            go build -buildmode=c-shared -ldflags '-extldflags=-Wl,-soname,libseawg.so' -o libseawg.so ./seembedded
+          fi
+      - run: git submodule update --init --depth 1 --jobs 4
+      - if: runner.os == 'Linux'
+        run: |
+          sudo apt-get update
+          sudo apt-get install -y libncurses-dev libssl-dev libsodium-dev libreadline-dev zlib1g-dev liblz4-dev libnl-genl-3-dev
+          cmake -S . -B build -DSE_IOS_PACKET_FLOW=ON -DSE_EMBEDDED_AWG=ON -DSE_AWG_TESTS=ON -DSE_AWG_DIR="$PWD/awg-src" -DCMAKE_BUILD_TYPE=Release
+      - if: runner.os == 'macOS'
+        run: |
+          brew install libsodium
+          cmake -S . -B build -DSE_EMBEDDED_AWG=ON -DSE_AWG_TESTS=ON -DSE_AWG_DIR="$PWD/awg-src" -DOPENSSL_ROOT_DIR="$(brew --prefix openssl@3)" -DCMAKE_BUILD_TYPE=Release
+      - uses: actions/cache/restore@v4
+        if: runner.os == 'Windows'
+        with:
+          path: build/vcpkg_installed/
+          key: vcpkg-${{ matrix.triplet }}
+      - name: Prime Meson license from its pinned GitHub revision
+        if: runner.os == 'Windows'
+        shell: pwsh
+        env:
+          GH_TOKEN: ${{ github.token }}
+        run: |
+          $dest = Join-Path $env:VCPKG_INSTALLATION_ROOT 'downloads'
+          New-Item -ItemType Directory -Force $dest | Out-Null
+          $file = Join-Path $dest 'meson-1.12.1-COPYING'
+          if (!(Test-Path $file)) {
+            $data = gh api 'repos/mesonbuild/meson/contents/COPYING?ref=70598bb7825f0f804fb31ec2795de5e79e7692a0' --jq '.content'
+            if ($LASTEXITCODE -eq 0) { [IO.File]::WriteAllBytes($file, [Convert]::FromBase64String(($data -join ''))) }
+          }
+          # vcpkg still verifies the upstream SHA512 before using the file.
+          exit 0
+      - if: runner.os == 'Windows'
+        shell: cmd
+        run: |
+          for /f "usebackq delims=" %%i in (`"%ProgramFiles(x86)%\Microsoft Visual Studio\Installer\vswhere.exe" -latest -products * -property installationPath`) do set "VSINSTALL=%%i"
+          call "%VSINSTALL%\VC\Auxiliary\Build\${{ matrix.vc }}.bat" || exit /b 1
+          set CC=
+          lib /nologo /machine:${{ matrix.machine }} /def:src\EmbeddedAWG\transport.def /out:awg-src\seawg.lib || exit /b 1
+          cmake -S . -B build -A ${{ matrix.platform }} -DSE_EMBEDDED_AWG=ON -DSE_AWG_TESTS=ON -DSE_AWG_DIR="%CD%/awg-src" -DCMAKE_TOOLCHAIN_FILE="%VCPKG_INSTALLATION_ROOT%/scripts/buildsystems/vcpkg.cmake" -DVCPKG_TARGET_TRIPLET=${{ matrix.triplet }} -DOQS_PERMIT_UNSUPPORTED_ARCHITECTURE=ON
+      - run: cmake --build build --config Release --parallel 3 --target seawg_smoke
+      - name: Native Cedar socket round trip
+        timeout-minutes: 2
+        shell: bash
+        run: |
+          set -eu
+          export SE_AWG_SERVER="$RUNNER_TEMP/server.json" SE_AWG_CLIENT="$RUNNER_TEMP/client.json"
+          if [[ "$RUNNER_OS" == Windows ]]; then
+            ./build/Release/seawg_smoke.exe
+          else
+            ./build/seawg_smoke
+          fi
+      - run: cmake --build build --config Release --parallel 3
+      - uses: actions/setup-python@v5
+        with:
+          python-version: "3.12"
+      - run: python -m unittest discover -s tools/softether-modes -v
+      - name: Authenticate to an isolated Virtual Hub
+        if: runner.os == 'Linux'
+        timeout-minutes: 8
+        run: |
+          sudo modprobe tun || test -c /dev/net/tun
+          sudo unshare --net bash src/EmbeddedAWG/hub-test.sh "$RUNNER_TEMP"
+
+  ios-archive:
+    runs-on: ${{ inputs.ios_runner == 'macos-26' && 'macos-26' || 'macos-15' }}
+    timeout-minutes: 100
+    steps:
+      - uses: actions/checkout@v4
+        with:
+          persist-credentials: false
+      - uses: actions/setup-go@v5
+        with:
+          go-version: '>=1.26.12 <1.27.0'
+          check-latest: true
+          cache: false
+      - uses: ./.github/actions/checkout-awg
+      - name: Record Apple build environment
+        run: |
+          set -eu
+          test "$(uname -m)" = arm64
+          xcodebuild -version
+          xcodebuild -showsdks
+          go version
+      - name: Check packet relay for device and simulator
+        working-directory: src/EmbeddedAWG/ios
+        run: |
+          set -eu
+          plutil -lint Tunnel.entitlements
+          cc -std=c11 -Wall -Wextra -Werror PacketChannel.c channel_test.c -o "$RUNNER_TEMP/channel_test"
+          "$RUNNER_TEMP/channel_test"
+          for sdk in iphoneos iphonesimulator; do
+            target=arm64-apple-ios15.0
+            if [[ "$sdk" == iphonesimulator ]]; then target+=-simulator; fi
+            root=$(xcrun --sdk "$sdk" --show-sdk-path)
+            xcrun --sdk "$sdk" clang -isysroot "$root" -target "$target" -fapplication-extension -fsyntax-only PacketChannel.c
+            xcrun --sdk "$sdk" swiftc -swift-version 5 -sdk "$root" -target "$target" -application-extension -typecheck -import-objc-header SessionOwner.h PacketRelay.swift PacketTunnelProvider.swift
+            xcrun --sdk "$sdk" swiftc -swift-version 5 -sdk "$root" -target "$target" -parse-as-library -typecheck ClientApp.swift
+          done
+      - run: bash src/EmbeddedAWG/build-ios.sh "$PWD/awg-src" "$RUNNER_TEMP/SEAWG.xcframework"
+      - run: plutil -lint "$RUNNER_TEMP/SEAWG.xcframework/Info.plist"
+
+      - name: Build Cedar and link unsigned iOS targets
+        shell: bash
+        run: |
+          set -euo pipefail
+          git submodule update --init --depth 1 --jobs 4
+          brew install xcodegen ninja libsodium
+          if [[ -x "${VCPKG_INSTALLATION_ROOT:-}/vcpkg" ]]; then
+            vcpkg="$VCPKG_INSTALLATION_ROOT/vcpkg"
+          else
+            vcpkg=$(command -v vcpkg)
+          fi
+          "$vcpkg" version
+          cmake -S . -B build-host -DCMAKE_BUILD_TYPE=Release -DOQS_ENABLE=OFF
+          cmake --build build-host --target hamcore-archive-build --parallel 3
+          ios="$PWD/src/EmbeddedAWG/ios"
+          mkdir -p "$ios/Native" "$RUNNER_TEMP/prefix"
+          cp build-host/hamcore.se2 "$ios/Native/"
+          mv "$RUNNER_TEMP/SEAWG.xcframework" "$ios/Native/"
+          for spec in iphoneos:arm64-ios iphonesimulator:arm64-ios-simulator; do
+            sdk=${spec%:*}
+            triplet=${spec#*:}
+            "$vcpkg" install --triplet="$triplet" --x-install-root="$RUNNER_TEMP/deps"
+            ln -s "$RUNNER_TEMP/deps/$triplet" "$RUNNER_TEMP/prefix/$sdk"
+          done
+          bash "$ios/build-cedar.sh" "$RUNNER_TEMP/prefix"
+          cd "$ios"
+          xcodegen generate
+          for sdk in iphonesimulator iphoneos; do
+            xcodebuild -project SoftEtherMobile.xcodeproj -target SoftEtherMobile -configuration Release -sdk "$sdk" ARCHS=arm64 ONLY_ACTIVE_ARCH=YES CODE_SIGNING_ALLOWED=NO CONFIGURATION_BUILD_DIR="$RUNNER_TEMP/products/$sdk" build
+            python3 check-bundle.py "$RUNNER_TEMP/products/$sdk/SoftEtherMobile.app" "$sdk"
+          done
+      - name: Package verified arm64 simulator app
+        if: always() && !cancelled()
+        working-directory: src/EmbeddedAWG/ios
+        run: |
+          set -eu
+          app="$RUNNER_TEMP/products/iphonesimulator/SoftEtherMobile.app"
+          if [[ ! -d "$app" ]]; then exit 0; fi
+          python3 check-bundle.py "$app" iphonesimulator
+          ditto -c -k --keepParent "$app" "$RUNNER_TEMP/SoftEtherMobile-simulator.zip"
+          cd "$RUNNER_TEMP"
+          shasum -a 256 SoftEtherMobile-simulator.zip > SoftEtherMobile-simulator.sha256
+      - uses: actions/upload-artifact@v4
+        if: always() && !cancelled() && github.event_name != 'pull_request'
+        with:
+          name: SoftEtherMobile-simulator-arm64-${{ github.run_attempt }}
+          path: |
+            ${{ runner.temp }}/SoftEtherMobile-simulator.zip
+            ${{ runner.temp }}/SoftEtherMobile-simulator.sha256
+          retention-days: 7
+          if-no-files-found: ignore
+      - name: Launch app on an isolated iPhone simulator
+        timeout-minutes: 10
+        run: bash src/EmbeddedAWG/ios/simulator-smoke.sh "$RUNNER_TEMP/products/iphonesimulator/SoftEtherMobile.app"
+
+  freebsd:
+    if: github.event_name != 'workflow_dispatch' || !inputs.ios_only
+    runs-on: ubuntu-24.04
+    timeout-minutes: 60
+    steps:
+      - uses: actions/checkout@v4
+        with:
+          submodules: true
+          persist-credentials: false
+      - uses: ./.github/actions/checkout-awg
+      - uses: vmactions/freebsd-vm@v1
+        with:
+          usesh: true
+          prepare: |
+            pkg install -y pkgconf cmake git libsodium cpu_features go126
+          run: |
+            set -eu
+            export PATH="/usr/local/go126/bin:$PATH"
+            export CGO_ENABLED=1
+            go env GOVERSION | grep -Eq '^go1\.26\.(1[2-9]|[2-9][0-9])$'
+            mkdir -p awg-src/seembedded
+            cp src/EmbeddedAWG/*.go awg-src/seembedded/
+            tmp=$(mktemp -d)
+            trap 'rm -rf "$tmp"' EXIT
+            # The VM receives a copied checkout. The engine revision is verified before transfer.
+            (cd awg-src && SE_AWG_TEST_DIR="$tmp" go test -count=1 -timeout 180s ./seembedded && go build -buildvcs=false -buildmode=c-shared -ldflags '-extldflags=-Wl,-soname,libseawg.so' -o libseawg.so ./seembedded)
+            CFLAGS="-I/usr/local/include/cpu_features" cmake -S . -B build -DUSE_SYSTEM_CPU_FEATURES=1 -DSE_EMBEDDED_AWG=ON -DSE_AWG_TESTS=ON -DSE_AWG_DIR="$PWD/awg-src" -DCMAKE_BUILD_TYPE=Release
+            cmake --build build --parallel 3
+            SE_AWG_SERVER="$tmp/server.json" SE_AWG_CLIENT="$tmp/client.json" ./build/seawg_smoke

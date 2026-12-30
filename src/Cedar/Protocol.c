@@ -6,6 +6,7 @@
 // SoftEther protocol related routines
 
 #include "Protocol.h"
+#include "EmbeddedAWG.h"
 
 #include "Admin.h"
 #include "Client.h"
@@ -4620,6 +4621,14 @@ REDIRECTED:
 		X *server_cert = NULL;
 		BUF *b;
 
+		// A protected account must never follow a cluster redirect.
+		if (sess->ClientOption != NULL &&
+			UniStrCmpi(sess->ClientOption->AccountName, L"SE-Obfuscated") == 0)
+		{
+			c->Err = ERR_PROTOCOL_ERROR;
+			goto CLEANUP;
+		}
+
 		// Redirect mode
 		PrintStatus(sess, _UU("STATUS_8"));
 
@@ -6231,6 +6240,16 @@ SOCK *ClientConnectGetSocket(CONNECTION *c, bool additional_connect)
 	sess = c->Session;
 	o = c->Session->ClientOption;
 
+	if (UniStrCmpi(o->AccountName, L"SE-Obfuscated") == 0)
+	{
+#ifdef SE_EMBEDDED_AWG
+		sock = SeAwgDial(o->Hostname, &o->BindLocalIP, o->Port);
+#else
+		sock = NULL;
+#endif
+		if (sock == NULL) c->Err = ERR_CONNECT_FAILED;
+		return sock;
+	}
 	Zero(&resolved_ip, sizeof(resolved_ip));
 
 	if (additional_connect == false && c->RestoreServerNameAndPort)

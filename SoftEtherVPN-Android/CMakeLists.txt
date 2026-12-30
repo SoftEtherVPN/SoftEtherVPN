@@ -78,6 +78,11 @@ else()
 endif()
 
 # SoftEther core (repo root) as a subproject.
+set(_awg_dir "${SE_REPO_ROOT}/android-awg/${ANDROID_ABI}")
+if(EXISTS "${_awg_dir}/libseawg.so")
+  set(SE_EMBEDDED_AWG ON CACHE BOOL "" FORCE)
+  set(SE_AWG_DIR "${_awg_dir}" CACHE PATH "" FORCE)
+endif()
 add_subdirectory("${SE_REPO_ROOT}" "${CMAKE_CURRENT_BINARY_DIR}/softether-core")
 
 # JNI shim — the single shared library the APK loads.
@@ -89,6 +94,10 @@ target_include_directories(softether PRIVATE
   "${SE_REPO_ROOT}/src/Cedar"
   "${SE_REPO_ROOT}/src/libhamcore/include")
 target_link_libraries(softether PRIVATE cedar mayaqua log m)
+if(TARGET seawg_android)
+  target_compile_definitions(softether PRIVATE SE_EMBEDDED_AWG)
+  target_link_libraries(softether PRIVATE seawg_android)
+endif()
 if(CMAKE_BUILD_TYPE STREQUAL "Debug")
   target_compile_definitions(softether PRIVATE SE_DEBUG_LOG)
 endif()

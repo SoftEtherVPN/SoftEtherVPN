@@ -1,5 +1,6 @@
 package org.softether.android
 
+import kotlinx.coroutines.launch
 import android.content.Context
 import android.content.Intent
 import android.net.VpnService
@@ -72,6 +73,65 @@ private fun App() {
     var showConfig by rememberSaveable { mutableStateOf(false) }
     var profilesMenu by remember { mutableStateOf(false) }
     var showAppPicker by remember { mutableStateOf(false) }
+
+    val scope = androidx.compose.runtime.rememberCoroutineScope()
+    val keyFile = java.io.File(context.noBackupFilesDir, "embedded-awg.json")
+    var importing by remember { mutableStateOf(false) }
+    val awgImport = rememberLauncherForActivityResult(ActivityResultContracts.OpenDocument()) { uri ->
+        if (uri != null && !vm.busy && !vm.sessionAlive && !importing) {
+            importing = true
+            scope.launch {
+                val ok = kotlinx.coroutines.withContext(kotlinx.coroutines.Dispatchers.IO) {
+                    runCatching {
+                        val buf = ByteArray(65537)
+                        try {
+                            var n = 0
+                            requireNotNull(context.contentResolver.openInputStream(uri)).use { input ->
+                                while (n < buf.size) {
+                                    val count = input.read(buf, n, buf.size - n)
+                                    if (count < 0) break
+                                    require(count > 0)
+                                    n += count
+                                }
+                            }
+                            require(n in 1..65536)
+                            val text = Charsets.UTF_8.newDecoder()
+                                .decode(java.nio.ByteBuffer.wrap(buf, 0, n)).toString()
+                            val parser = org.json.JSONTokener(text)
+                            val obj = parser.nextValue() as org.json.JSONObject
+                            require(parser.nextClean() == '\u0000' && '\u0000' !in text)
+                            for (k in listOf("PrivateKey", "PeerKey", "HeaderProtectionKey")) {
+                                val key = obj.get(k) as String
+                                require(key.matches(Regex("[0-9a-fA-F]{64}")) && key.any { it != '0' })
+                            }
+                            for (k in listOf("Local", "Peer", "Endpoint")) require((obj.get(k) as String).isNotBlank())
+                            require((obj.get("Port") as Int) in 1..65535)
+                            val settings = obj.getJSONObject("Settings")
+                            for (k in listOf("s1", "s2", "s3", "s4")) {
+                                val value = settings.get(k) as String
+                                require(value.matches(Regex("[0-9]{1,5}")) && value.toInt() in 12..256)
+                            }
+                            val file = android.util.AtomicFile(keyFile)
+                            val out = file.startWrite()
+                            try {
+                                out.write(buf, 0, n)
+                                file.finishWrite(out)
+                            } catch (e: Exception) {
+                                file.failWrite(out)
+                                throw e
+                            }
+                        } finally {
+                            buf.fill(0)
+                        }
+                    }.isSuccess
+                }
+                importing = false
+                android.widget.Toast.makeText(context,
+                    if (ok) "AWG profile saved for SE-Obfuscated" else "Cannot import AWG client JSON",
+                    android.widget.Toast.LENGTH_LONG).show()
+            }
+        }
+    }
 
     val importLauncher = rememberLauncherForActivityResult(
         ActivityResultContracts.OpenDocument()
@@ -201,12 +261,28 @@ private fun App() {
                         )
                     }
 
+                    Row {
+                        TextButton(enabled = !vm.busy && !vm.sessionAlive && !importing,
+                            onClick = { awgImport.launch(arrayOf("*/*")) }) { Text("Import AWG 3.1") }
+                        TextButton(enabled = !vm.busy && !vm.sessionAlive && !importing,
+                            onClick = {
+                                val removed = runCatching {
+                                    android.util.AtomicFile(keyFile).delete()
+                                    listOf("", ".bak", ".new").none { suffix ->
+                                        java.io.File(keyFile.path + suffix).exists()
+                                    }
+                                }.getOrDefault(false)
+                                android.widget.Toast.makeText(context,
+                                    if (removed) "Local AWG profile removed" else "Could not remove the entire AWG profile",
+                                    android.widget.Toast.LENGTH_SHORT).show()
+                            }) { Text("Remove AWG") }
+                    }
                     Row(
                         modifier = Modifier.fillMaxWidth(),
                         horizontalArrangement = Arrangement.spacedBy(8.dp),
                     ) {
                         Button(
-                            enabled = !vm.busy,
+                            enabled = !vm.busy && !importing,
                             onClick = {
                                 vm.savePrefs()
                                 val prep = VpnService.prepare(context)

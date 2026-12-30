@@ -7,7 +7,7 @@
 #ifndef	VLAN_ANDROID_H
 #define	VLAN_ANDROID_H
 
-#ifdef UNIX_ANDROID
+#if defined(UNIX_ANDROID) || defined(SE_IOS_PACKET_FLOW)
 
 #include "Cedar.h"
 #include "Session.h"
@@ -202,6 +202,6 @@ bool VLanAndroidGetIPv6Config(VLAN_ANDROID *v, IP *addr, IP *prefix, IP *mask, I
 	UCHAR *router_mac, IP *dns, UCHAR *prefix_flags);
 const UCHAR *VLanAndroidGetMacAddress(VLAN_ANDROID *v);
 
-#endif	// UNIX_ANDROID
+#endif	// Android or iOS packet flow
 
 #endif	// VLAN_ANDROID_H

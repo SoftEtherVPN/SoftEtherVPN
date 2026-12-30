@@ -466,7 +466,7 @@ class VpnEngine : VpnService() {
         val reuseIface = keptTun != null && cfgUseIpv4 && lastInfo4 != null &&
             reusedQuickDrops < QUICK_DROP_LIMIT && cachedFp == keptFingerprint
 
-        val h = SeNative.nativeConnect(cfg, reuseIface)
+        val h = SeNative.nativeConnect(cfg, reuseIface, java.io.File(noBackupFilesDir, "embedded-awg.json").absolutePath)
         if (h == 0L) {
             return fail(0L, "Connection failed (check address, port and hub).")
         }
@@ -715,9 +715,30 @@ class VpnEngine : VpnService() {
         notifyStatus("Connected")
         Log.i("SETH", "worker: vpn established")
         val connectedAt = SystemClock.elapsedRealtime()
+        val pathManager = getSystemService(Context.CONNECTIVITY_SERVICE) as ConnectivityManager
+        var lastPath = pathManager.activeNetwork
+        var candidate = lastPath
+        var offline = false
+        var retryAt = connectedAt
 
         while (SeNative.nativeGetStatus(h) != SeNative.STATUS_DISCONNECTED) {
             if (stopRequested || generation != myGen) break
+            val path = pathManager.activeNetwork
+            val now = SystemClock.elapsedRealtime()
+            if (path == null) {
+                offline = true
+                candidate = null
+            } else if (path != candidate) {
+                candidate = path
+                retryAt = now + 1000L
+            } else if ((offline || path != lastPath) && now >= retryAt) {
+                if (SeNative.nativeRefreshAwg() < 0) {
+                    retryAt = now + 3000L
+                } else {
+                    lastPath = path
+                    offline = false
+                }
+            }
             Thread.sleep(500)
         }
 

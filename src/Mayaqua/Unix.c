@@ -392,6 +392,9 @@ void UnixSetEnableKernelEspProcessing(bool b)
 // Run a command and return its result
 TOKEN_LIST *UnixExec(char *cmd)
 {
+#ifdef SE_IOS_EXTENSION
+	return NULL;
+#else
 	FILE *fp;
 	char tmp[MAX_SIZE];
 	char *ptr;
@@ -442,6 +445,7 @@ TOKEN_LIST *UnixExec(char *cmd)
 	FreeStrList(o);
 
 	return ret;
+#endif
 }
 
 // Initialize the Sleep for Solaris
@@ -1108,6 +1112,9 @@ bool UnixRunW(wchar_t *filename, wchar_t *arg, bool hide, bool wait)
 }
 bool UnixRun(char *filename, char *arg, bool hide, bool wait)
 {
+#ifdef SE_IOS_EXTENSION
+	return false;
+#else
 	TOKEN_LIST *t;
 	char **args;
 	UINT ret;
@@ -1188,6 +1195,7 @@ bool UnixRun(char *filename, char *arg, bool hide, bool wait)
 
 		return true;
 	}
+#endif
 }
 
 // Close the standard I/O
@@ -2449,6 +2457,9 @@ UINT UnixGetUID()
 // Start the service
 void UnixStartService(char *name)
 {
+#ifdef SE_IOS_EXTENSION
+	return;
+#else
 	char *svc_name, *svc_title;
 	char tmp[128];
 	INSTANCE *inst;
@@ -2522,11 +2533,15 @@ void UnixStartService(char *name)
 			}
 		}
 	}
+#endif
 }
 
 // Stop the Service
 void UnixStopService(char *name)
 {
+#ifdef SE_IOS_EXTENSION
+	return;
+#else
 	char *svc_name, *svc_title;
 	char tmp[128];
 	INSTANCE *inst;
@@ -2579,6 +2594,7 @@ void UnixStopService(char *name)
 	}
 
 	FreeSingleInstance(inst);
+#endif
 }
 
 // Handler of the stop signal to the process
@@ -2737,6 +2753,9 @@ void UnixUsage(char *name)
 // Main function of the UNIX service
 UINT UnixService(int argc, char *argv[], char *name, SERVICE_FUNCTION *start, SERVICE_FUNCTION *stop)
 {
+#ifdef SE_IOS_EXTENSION
+	return 1;
+#else
 	// Validate arguments
 	if (name == NULL || start == NULL || stop == NULL)
 	{
@@ -2749,12 +2768,26 @@ UINT UnixService(int argc, char *argv[], char *name, SERVICE_FUNCTION *start, SE
 		// Start a child process
 		// Restart if the child process didn't exit properly
 
+#if defined(UNIX_LINUX) && !defined(ANDROID)
+		// A Go shared library starts threads before main. A fork-only worker
+		// loses those threads, so restart the runtime in the supervised child.
+		bool restart_runtime = getenv("SE_AWG_SERVER") != NULL || getenv("SE_AWG_CLIENT") != NULL;
+#endif
+
 RESTART_PROCESS:
 		pid = fork();
 		if ((int)pid != -1)
 		{
 			if (pid == 0)
 			{
+				#if defined(UNIX_LINUX) && !defined(ANDROID)
+				if (restart_runtime)
+				{
+					char *child_args[] = {argv[0], UNIX_SVC_ARG_START, UNIX_SVC_ARG_FOREGROUND, NULL};
+					execv("/proc/self/exe", child_args);
+					_exit(127);
+				}
+#endif
 				// Run the main process
 				UnixServiceMain(argc, argv, name, start, stop);
 			}
@@ -2794,6 +2827,7 @@ RESTART_PROCESS:
 	}
 
 	return 0;
+#endif
 }
 void UnixServiceMain(int argc, char *argv[], char *name, SERVICE_FUNCTION *start, SERVICE_FUNCTION *stop)
 {
