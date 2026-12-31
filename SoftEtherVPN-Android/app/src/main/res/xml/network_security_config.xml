@@ -1,0 +1,10 @@
+<?xml version="1.0" encoding="utf-8"?>
+<!-- Cleartext HTTP is allowed only to the VPN Gate mirrors in VpnGate.kt. -->
+<network-security-config>
+    <domain-config cleartextTrafficPermitted="true">
+        <domain includeSubdomains="false">119.194.239.138</domain>
+        <domain includeSubdomains="false">180.145.119.77</domain>
+        <domain includeSubdomains="false">149.54.231.94</domain>
+        <domain includeSubdomains="false">125.197.36.232</domain>
+    </domain-config>
+</network-security-config>

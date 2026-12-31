@@ -70,6 +70,7 @@ private fun App() {
     val vm: AppViewModel = viewModel()
 
     var showConfig by rememberSaveable { mutableStateOf(false) }
+    var showManual by rememberSaveable { mutableStateOf(false) }
     var profilesMenu by remember { mutableStateOf(false) }
     var showAppPicker by remember { mutableStateOf(false) }
 
@@ -112,7 +113,24 @@ private fun App() {
     }
 
     MaterialTheme {
+        BackHandler(enabled = showManual && !showConfig) { showManual = false }
         BackHandler(enabled = showConfig) { showConfig = false }
+
+        fun connect() {
+            vm.savePrefs()
+            val prep = VpnService.prepare(context)
+            if (prep != null) {
+                vpnPermission.launch(prep)
+            } else {
+                startVpn(context, vm.effectiveCfg(), vm.curId)
+            }
+        }
+
+        fun disconnect() {
+            val i = Intent(context, VpnEngine::class.java)
+            i.action = VpnEngine.ACTION_STOP
+            context.startService(i)
+        }
 
         Scaffold(
             topBar = {
@@ -127,7 +145,27 @@ private fun App() {
                 )
             },
         ) { padding ->
-            Column(
+            if (!showManual && !showConfig) {
+                Column(
+                    modifier = Modifier.padding(padding).padding(16.dp),
+                    verticalArrangement = Arrangement.spacedBy(8.dp),
+                ) {
+                    Text("Status: ${vm.statusText}")
+                    if (vm.connInfo.isNotEmpty()) {
+                        Text(vm.connInfo, style = MaterialTheme.typography.bodySmall)
+                    }
+                    Row(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
+                        OutlinedButton(enabled = vm.sessionAlive, onClick = { disconnect() }) { Text("Disconnect") }
+                        TextButton(onClick = { showManual = true }) { Text("Manual setup") }
+                    }
+                    GateList(Modifier.weight(1f)) { server ->
+                        // a different server must not inherit the previous one's address lease
+                        SeNative.nativeResetAddressCache()
+                        vm.useGateServer(server)
+                        connect()
+                    }
+                }
+            } else Column(
                 modifier = Modifier
                     .padding(padding)
                     .imePadding()
@@ -136,6 +174,7 @@ private fun App() {
                 verticalArrangement = Arrangement.spacedBy(8.dp),
             ) {
                 if (!showConfig) {
+                    TextButton(onClick = { showManual = false }) { Text("← VPN Gate servers") }
                     Row(verticalAlignment = Alignment.CenterVertically) {
                         Text(
                             text = vm.entries.find { it.id == vm.curId }

@@ -285,6 +285,23 @@ class AppViewModel(app: Application) : AndroidViewModel(app) {
         loadProfileIntoUi(id)
     }
 
+    // Puts a VPN Gate server into the "VPN Gate" profile (created on first use) and selects it.
+    // Per-app routing chosen for that profile is kept.
+    fun useGateServer(s: GateServer) {
+        savePrefs()
+        val existing = ProfileStore.all(ctx)
+        val found = existing.find { it.custom && it.name == "VPN Gate" }
+        val id = found?.id ?: ProfileStore.newId(ctx, existing)
+        val old = if (found != null) SeConfig.fromCfg(ProfileStore.cfgText(ctx, id)) else SeConfig()
+        val next = old.copy(host = s.ip, port = s.port, hub = VpnGate.HUB, user = VpnGate.LOGIN, pass = VpnGate.LOGIN)
+        ProfileStore.putCfg(ctx, id, next.toCfg())
+        val updated = if (found != null) existing else existing + ProfileEntry(id, "VPN Gate", true)
+        ProfileStore.save(ctx, updated, id)
+        entries = updated
+        curId = id
+        loadProfileIntoUi(id)
+    }
+
     fun deleteCurrent() {
         if (curId.isEmpty()) return
         ProfileStore.removeCfg(ctx, curId)
